@@ -10,9 +10,13 @@ db\events.jsonl / db\gear.jsonl keep working).
   gearStateId is the DATABASE's permanent gear id, not the session's.
 - Gear compositions go to db\gear.jsonl, one per line:
   {"id":N,"gear":{slot:name},"ids":{weapon slot:itemId}}
-- Nothing in mobparser deletes this data. Clear data, /mobparser wipe,
-  reload and game exit all leave it. To reset it,
-  delete the db folder by hand.
+- Clear data, /mobparser wipe, reload and game exit all leave this data.
+  (2026-11-07) It is deleted only from the GUI's Manage data window:
+  deleteRanges() rewrites events.jsonl without the events whose
+  timestamp falls in the chosen ranges (sliced across frames, written to
+  events.jsonl.tmp, then swapped in); deleteAll() empties it. gear.jsonl
+  is never touched (a small lookup table; unused entries are harmless).
+  Permanent, no undo.
 - Writes are buffered and flushed every FLUSH_SECONDS (tick() from
   d3d_present) and on unload. A crash loses at most ~2 s. A line cut
   short by a crash is skipped on load, and a newline is written before
@@ -61,6 +65,10 @@ local db = {
     lastFlush = nil,
     loading = nil,        -- (2026-10-30) in-progress sliced load, see beginLoad
     dropped = 0,          -- (2026-10-30) pending lines dropped by MAX_PENDING
+    job = nil,            -- (2026-11-07) running scan / delete, see startJob
+    days = nil,           -- (2026-11-07) day key -> {key,count,first,last}; nil = never scanned
+    daysVersion = 0,
+    lastJob = nil,        -- {kind, ok, removed, kept, message}
 };
 
 local function clock() return os.clock(); end
@@ -186,6 +194,19 @@ function alltime_db.record(event, gearEntry, weaponIds)
     copy.gearStateId = dbGearId(gearEntry, weaponIds);
     table.insert(db.pendingEvents, json_encode.encode(copy));
     db.writtenThisSession = db.writtenThisSession + 1;
+    -- (2026-11-07) keep the Manage data day list current
+    if db.days ~= nil and type(copy.timestamp) == 'number' then
+        local k = os.date('%Y-%m-%d', copy.timestamp);
+        local d = db.days[k];
+        if d == nil then
+            d = { key = k, count = 0, first = copy.timestamp, last = copy.timestamp };
+            db.days[k] = d;
+        end
+        d.count = d.count + 1;
+        if copy.timestamp < d.first then d.first = copy.timestamp; end
+        if copy.timestamp > d.last then d.last = copy.timestamp; end
+        db.daysVersion = db.daysVersion + 1;
+    end
     if db.loaded then
         table.insert(db.events, copy);
         db.version = db.version + 1;
@@ -222,6 +243,9 @@ end
 -- gear id that isn't on disk yet.
 function alltime_db.flush()
     if not db.ready then return; end
+    -- (2026-11-07) events.jsonl is being rewritten: hold new lines in
+    -- pending until the new file is in place (else they'd be lost).
+    if db.job ~= nil and db.job.out ~= nil then return; end
     if #db.pendingGear > 0 then
         local ok, err = appendLines(db.gearPath, db.pendingGear, db.gearNeedNl);
         if ok then
@@ -262,6 +286,7 @@ function alltime_db.beginLoad()
     if not db.ready then return false, 'database not initialised'; end
     if db.loaded then return true, 'already loaded'; end
     if db.loading ~= nil then return true, 'loading'; end
+    if db.job ~= nil then return false, 'busy -- wait for the scan/delete in Manage data to finish'; end
     alltime_db.flush();
     local content = '';
     local f = io.open(db.eventsPath, 'rb');
@@ -324,6 +349,10 @@ end
 -- sliced All time load.
 function alltime_db.tick()
     if not db.ready then return; end
+    if db.job ~= nil then
+        alltime_db.jobStep(LOAD_BUDGET_SECONDS);
+        return; -- one slice per frame; flushing waits for the job
+    end
     if db.loading ~= nil then alltime_db.loadStep(); end
     if #db.pendingEvents == 0 and #db.pendingGear == 0 then return; end
     if db.lastFlush ~= nil and (clock() - db.lastFlush) < FLUSH_SECONDS then return; end
@@ -369,12 +398,231 @@ function alltime_db.status()
     };
 end
 
+-- ---------------------------------------------------------------------------
+-- Scan / delete (2026-11-07, Brad's request: delete All time events by day
+-- or by a From/To range from the GUI). One pass over events.jsonl, a slice
+-- per frame (same budget as the All time load):
+--   scan   -- counts events per local calendar day (the Manage data list)
+--   delete -- the same, but writes every line NOT in the ranges to
+--             events.jsonl.tmp, then removes events.jsonl and renames the
+--             tmp file over it (os.rename can't replace on Windows, hence
+--             remove first). If the rename fails the kept events are left
+--             in events.jsonl.tmp and the error says so.
+-- The timestamp is pulled out with a string match, not a full JSON
+-- decode, so the pass is quick; a line with no readable timestamp (e.g.
+-- one cut short by a crash) is always kept. Flushing pauses while a
+-- job runs (new events wait in pending) and an All time load in
+-- progress is stopped by a delete, since it was reading the old file.
+-- ---------------------------------------------------------------------------
+local WRITE_CHUNK = 512;
+
+local function lineTimestamp(line)
+    local t = line:match('"timestamp":%s*(%-?%d+)');
+    if t ~= nil then return tonumber(t); end
+    local ok, ev = pcall(json_decode.decode, line);
+    if ok and type(ev) == 'table' and type(ev.timestamp) == 'number' then return ev.timestamp; end
+    return nil;
+end
+
+local function inRanges(ts, ranges)
+    if ts == nil or ranges == nil then return false; end
+    for _, r in ipairs(ranges) do
+        if ts >= r[1] and ts <= r[2] then return true; end
+    end
+    return false;
+end
+
+local function noteDay(days, ts)
+    local k = os.date('%Y-%m-%d', ts);
+    local d = days[k];
+    if d == nil then
+        d = { key = k, count = 0, first = ts, last = ts };
+        days[k] = d;
+    end
+    d.count = d.count + 1;
+    if ts < d.first then d.first = ts; end
+    if ts > d.last then d.last = ts; end
+end
+
+-- ranges: nil = scan only; else { {fromTs, toTs}, ... } (inclusive)
+local function startJob(ranges)
+    if not db.ready then return false, 'database not initialised'; end
+    if db.job ~= nil then return false, 'busy -- a scan or delete is already running'; end
+    alltime_db.flush();
+    if ranges ~= nil and (#db.pendingEvents > 0 or #db.pendingGear > 0) then
+        return false, 'could not write pending events first: ' .. tostring(db.lastError);
+    end
+    local content = '';
+    local f = io.open(db.eventsPath, 'rb');
+    if f ~= nil then
+        content = f:read('*a') or '';
+        f:close();
+    end
+    local job = { kind = ranges and 'delete' or 'scan', content = content, pos = 1,
+                  ranges = ranges, days = {}, removed = 0, kept = 0,
+                  buf = {}, out = nil, tmpPath = db.eventsPath .. '.tmp' };
+    if ranges ~= nil then
+        local out, err = io.open(job.tmpPath, 'wb');
+        if out == nil then
+            return false, 'could not open ' .. job.tmpPath .. ': ' .. tostring(err);
+        end
+        job.out = out;
+        db.loading = nil; -- was reading the old file
+    end
+    db.job = job;
+    return true, job.kind == 'scan' and 'scanning' or 'deleting';
+end
+
+local function finishJob(J)
+    local ok, msg = true, nil;
+    if J.out ~= nil then
+        if #J.buf > 0 then J.out:write(table.concat(J.buf, '\n')); J.out:write('\n'); end
+        J.out:close();
+        J.out = nil;
+        os.remove(db.eventsPath);
+        local rnOk, rnErr = os.rename(J.tmpPath, db.eventsPath);
+        if not rnOk then
+            ok = false;
+            msg = 'could not replace events.jsonl (' .. tostring(rnErr) ..
+                  ') -- the kept events are in ' .. J.tmpPath;
+            setError(msg);
+        else
+            db.eventsNeedNl = false;
+            -- events recorded while the delete ran
+            local pend = {};
+            for _, line in ipairs(db.pendingEvents) do
+                local ts = lineTimestamp(line);
+                if inRanges(ts, J.ranges) then
+                    J.removed = J.removed + 1;
+                else
+                    pend[#pend + 1] = line;
+                    if ts ~= nil then noteDay(J.days, ts); end
+                end
+            end
+            db.pendingEvents = pend;
+            -- the loaded All time view
+            if db.loaded then
+                local keep = {};
+                for _, ev in ipairs(db.events) do
+                    if not inRanges(ev.timestamp, J.ranges) then keep[#keep + 1] = ev; end
+                end
+                db.events = keep;
+                db.version = db.version + 1;
+            end
+            msg = string.format('deleted %d event(s) from the all-time database, %d kept',
+                J.removed, J.kept + #pend);
+        end
+    else
+        -- scan: add events not yet flushed
+        for _, line in ipairs(db.pendingEvents) do
+            local ts = lineTimestamp(line);
+            if ts ~= nil then noteDay(J.days, ts); end
+        end
+        msg = string.format('scanned %d event(s)', J.kept + #db.pendingEvents);
+    end
+    if ok then
+        db.days = J.days;
+        db.daysVersion = db.daysVersion + 1;
+    end
+    db.lastJob = { kind = J.kind, ok = ok, removed = J.removed, kept = J.kept, message = msg };
+    db.job = nil;
+    db.lastFlush = clock();
+end
+
+-- Returns true when no job is left.
+function alltime_db.jobStep(budget)
+    local J = db.job;
+    if J == nil then return true; end
+    local deadline = clock() + (budget or LOAD_BUDGET_SECONDS);
+    local content, len = J.content, #J.content;
+    local n = 0;
+    while J.pos <= len do
+        local nl = content:find('\n', J.pos, true);
+        local line;
+        if nl == nil then line = content:sub(J.pos); J.pos = len + 1;
+        else line = content:sub(J.pos, nl - 1); J.pos = nl + 1; end
+        if line:find('%S') then
+            line = line:gsub('\r$', '');
+            local ts = lineTimestamp(line);
+            if J.ranges ~= nil and inRanges(ts, J.ranges) then
+                J.removed = J.removed + 1;
+            else
+                J.kept = J.kept + 1;
+                if ts ~= nil then noteDay(J.days, ts); end
+                if J.out ~= nil then
+                    J.buf[#J.buf + 1] = line;
+                    if #J.buf >= WRITE_CHUNK then
+                        J.out:write(table.concat(J.buf, '\n'));
+                        J.out:write('\n');
+                        J.buf = {};
+                    end
+                end
+            end
+        end
+        n = n + 1;
+        if n % 32 == 0 and clock() >= deadline then return false; end
+    end
+    finishJob(J);
+    return true;
+end
+
+function alltime_db.beginScan() return startJob(nil); end
+
+-- ranges: { {fromTs, toTs}, ... } inclusive, os.time() seconds
+function alltime_db.deleteRanges(ranges)
+    if type(ranges) ~= 'table' or #ranges == 0 then return false, 'nothing selected'; end
+    return startJob(ranges);
+end
+
+function alltime_db.deleteAll()
+    if not db.ready then return false, 'database not initialised'; end
+    if db.job ~= nil then return false, 'busy -- a scan or delete is already running'; end
+    alltime_db.flush(); -- gear first, so gear.jsonl stays complete
+    local f, err = io.open(db.eventsPath, 'wb');
+    if f == nil then return false, 'could not empty events.jsonl: ' .. tostring(err); end
+    f:close();
+    db.pendingEvents = {};
+    db.eventsNeedNl = false;
+    db.loading = nil;
+    if db.loaded then db.events = {}; db.version = db.version + 1; end
+    db.days = {};
+    db.daysVersion = db.daysVersion + 1;
+    db.lastJob = { kind = 'delete', ok = true, message = 'deleted every event in the all-time database' };
+    return true, db.lastJob.message;
+end
+
+-- Finishes a running scan/delete now (unload).
+function alltime_db.finishJob()
+    if db.job ~= nil then alltime_db.jobStep(math.huge); end
+end
+
+-- nil, or kind ('scan'|'delete'), progress 0..1
+function alltime_db.jobStatus()
+    local J = db.job;
+    if J == nil then return nil, nil; end
+    if #J.content == 0 then return J.kind, 1; end
+    return J.kind, (J.pos - 1) / #J.content;
+end
+
+-- Days, NEWEST FIRST (new array each call -- cache by daysVersion()); nil
+-- if never scanned.
+function alltime_db.days()
+    if db.days == nil then return nil; end
+    local out = {};
+    for _, d in pairs(db.days) do out[#out + 1] = d; end
+    table.sort(out, function(a, b) return a.key > b.key; end);
+    return out;
+end
+function alltime_db.daysVersion() return db.daysVersion; end
+function alltime_db.getLastJob() return db.lastJob; end
+
 -- Offline tests only.
 function alltime_db._reset()
     db.ready = false; db.gearById = {}; db.idsById = {}; db.idBySig = {}; db.maxGearId = 0;
     db.pendingEvents = {}; db.pendingGear = {}; db.loaded = false; db.events = {};
     db.version = 0; db.writtenThisSession = 0; db.badLines = 0; db.lastError = nil;
     db.loading = nil; db.dropped = 0;
+    db.job = nil; db.days = nil; db.daysVersion = 0; db.lastJob = nil;
 end
 
 return alltime_db;

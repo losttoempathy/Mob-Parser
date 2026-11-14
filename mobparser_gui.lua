@@ -91,6 +91,11 @@ local psOk, party_saves = pcall(require, 'party_saves');
 if not psOk then party_saves = nil; end
 
 local mobparser_gui = {};
+-- Compact live DPS window (2026-11-13, from Daniel's mini patch). Hung off
+-- the module table on purpose: this file is AT Lua's limit of 200 top-level
+-- locals, so one more `local` here stops the whole file loading. New
+-- top-level helpers must go in an existing table, not a new local.
+mobparser_gui._mini = { lib = require('mobparser_mini') };
 
 -- ===========================================================================
 -- Stat definitions (mirrors classify.lua's real OUTCOME/COUNTS_AS_HIT
@@ -195,8 +200,10 @@ local HEAL_OUTCOMES = {
 
 local state = {
     windowVisible  = { false },  -- imgui out-param convention -- see trials.lua real usage
+    miniVisible    = { false },  -- mobparser_mini window (2026-11-13)
     settingsVisible = { false },
     colorsVisible   = { false },
+    manageVisible   = { false }, -- (2026-11-07) Manage data window
     displayOn  = {},   -- key -> bool
     trackingOn = {},   -- key -> bool (true = tracked, default all on)
     groupBy    = 'actorName', -- 'actorName' or 'type'
@@ -647,16 +654,29 @@ end
 local rowsCache = {};   -- groupField -> cache
 local rowsBuildId = 0;
 
-local function computeRows(groupField, budget)
+-- liveOnly (2026-11-13, mini window): always the running session, whatever
+-- the main window is showing (All time / a save). While the main window is
+-- on the live session too, both share one cache instead of building twice.
+local function computeRows(groupField, budget, liveOnly)
     local events = currentEvents();
+    local cacheKey = groupField;
+    if liveOnly then
+        local live = export_log.liveEvents();
+        if live ~= events then
+            events = live;
+            cacheKey = groupField .. '\tlive';
+        else
+            rowsCache[groupField .. '\tlive'] = nil; -- drop the now-unused copy
+        end
+    end
     local n = #events;
     local tk = trackingKey();
     local now = os.clock();
-    local c = rowsCache[groupField];
+    local c = rowsCache[cacheKey];
     if c == nil or c.events ~= events or c.tk ~= tk or n < c.done then
         c = { events = events, tk = tk, done = 0, rows = {}, order = {}, list = {},
               clock = newCombatClock(), combatSeconds = 0, at = -math.huge, id = 0 };
-        rowsCache[groupField] = c;
+        rowsCache[cacheKey] = c;
     end
     local catchingUp = (c.done < n) and (c.building or c.done == 0
         or (now - c.at) >= REFRESH_SECONDS or budget == math.huge);
@@ -1823,13 +1843,33 @@ local function drawSettingsBody()
         pcall(settings.save);
     end
     local openOnLoad = { settings.data.guiOpenOnLoad ~= false };
-    if imgui.Checkbox('Open this window when mobparser loads', openOnLoad) then
+    if imgui.Checkbox('Open the full window when mobparser loads', openOnLoad) then
         settings.data.guiOpenOnLoad = openOnLoad[1];
         pcall(settings.save);
     end
+    -- (2026-11-13) same as /mobparser mini; saved, so it also sets startup.
+    local showMini = { state.miniVisible[1] == true };
+    if imgui.Checkbox('Show the mini DPS window', showMini) then
+        mobparser_gui.setMiniVisible(showMini[1]);
+    end
+    -- (2026-11-13, Brad's request) one click from the full window to the
+    -- mini: shows the mini, closes this window and the full window (the
+    -- colors / manage windows go too -- they only draw with the full one).
+    if imgui.Button('Switch to mini window') then
+        mobparser_gui.setMiniVisible(true);
+        state.windowVisible[1] = false;
+        state.settingsVisible[1] = false;
+    end
+    imgui.SameLine();
+    imgui.TextDisabled('/mobparser gui brings the full window back');
     local clearOnZone = { settings.data.clearOnZone ~= false };
     if imgui.Checkbox('Clear session data on zone', clearOnZone) then
         settings.data.clearOnZone = clearOnZone[1];
+        pcall(settings.save);
+    end
+    local autoSave = { settings.data.autoPartySave ~= false };
+    if imgui.Checkbox('Make a party save when the session is cleared', autoSave) then
+        settings.data.autoPartySave = autoSave[1];
         pcall(settings.save);
     end
     local showEnemies = { settings.data.guiShowEnemies == true };
@@ -2622,6 +2662,417 @@ local function drawSavesCombo()
     imgui.PopItemWidth();
 end
 
+-- ===========================================================================
+-- Manage data window (2026-11-07, Brad's request). Deletes party saves and
+-- All time database events -- one, a ticked set, a From/To range, or
+-- everything. PERMANENT (os.remove / file rewrite), so every delete is a
+-- two-click confirm. Two pages:
+--   Party saves -- one row per save (party_saves.list()).
+--   All time    -- one row per calendar day; needs a Scan first
+--                  (alltime_db.beginScan, sliced). Deleting rewrites
+--                  db\events.jsonl a slice per frame.
+-- Both pages: tick rows (shift-click ticks a run), or type From / To and
+-- click "Tick range". All time can also delete exactly From-To, to the
+-- minute, instead of whole days.
+-- UNCONFIRMED in this project (all pcall'd, with fallbacks):
+--   imgui.InputText(label, {str}, maxLen) -- fallback: no From/To boxes
+--   imgui.BeginChild / EndChild          -- fallback: list not scrolled
+--   imgui.GetIO().KeyShift               -- fallback: shift-click off
+-- ===========================================================================
+local MANAGE_ARM_SECONDS = 4;
+local manage = {
+    page = 'saves',
+    armed = {},                         -- confirm id -> os.clock() armed
+    saveTicks = {}, saveLast = nil,     -- file -> true; last clicked index
+    dayTicks = {},  dayLast = nil,      -- day key -> true
+    from = { '' }, to = { '' },         -- From / To input buffers
+    message = nil,
+    shownJob = nil,
+    daysCache = { version = -1, list = nil },
+};
+
+local function manageMsg(m)
+    manage.message = tostring(m);
+    print('[mobparser] ' .. tostring(m));
+end
+
+local function warnText(msg)
+    local ok = pcall(imgui.TextColored, { 1.0, 0.40, 0.35, 1.0 }, msg);
+    if not ok then imgui.Text(msg); end
+end
+
+-- Two-click button. Returns true on the confirming click.
+local function confirmButton(id, label, confirmLabel)
+    local now = os.clock();
+    local at = manage.armed[id];
+    if at ~= nil and (now - at) > MANAGE_ARM_SECONDS then manage.armed[id] = nil; at = nil; end
+    if at == nil then
+        if imgui.Button(label .. '###mpdel_' .. id) then manage.armed[id] = now; end
+        return false;
+    end
+    local pushed = 0;
+    if ImGuiCol_Button ~= nil then
+        imgui.PushStyleColor(ImGuiCol_Button, { 0.60, 0.10, 0.10, 1.0 });
+        imgui.PushStyleColor(ImGuiCol_ButtonHovered, { 0.75, 0.15, 0.15, 1.0 });
+        pushed = 2;
+    end
+    local clicked = imgui.Button(confirmLabel .. '###mpdel_' .. id);
+    if pushed > 0 then imgui.PopStyleColor(pushed); end
+    if clicked then manage.armed[id] = nil; end
+    return clicked;
+end
+
+local function shiftHeld()
+    local ok, v = pcall(function() return imgui.GetIO().KeyShift; end);
+    return ok and v == true;
+end
+
+-- "11/05", "11/05 14:30", "11/05/2026", "11/05/26 14:30", "2026-11-05 14:30".
+-- isEnd: a date with no time means the END of that day (23:59:59).
+-- Returns os.time() seconds, nil (blank) or false (can't read it).
+local function parseWhen(str, isEnd)
+    str = tostring(str or ''):gsub('^%s+', ''):gsub('%s+$', '');
+    if str == '' then return nil; end
+    local y, mo, d, rest;
+    local a, b, c, r = str:match('^(%d%d%d%d)%-(%d%d?)%-(%d%d?)(.*)$');
+    if a ~= nil then
+        y, mo, d, rest = tonumber(a), tonumber(b), tonumber(c), r;
+    else
+        local m1, d1, r1 = str:match('^(%d%d?)/(%d%d?)(.*)$');
+        if m1 == nil then return false; end
+        mo, d, rest = tonumber(m1), tonumber(d1), r1;
+        local yy, r2 = rest:match('^/(%d+)(.*)$');
+        if yy ~= nil then
+            y = tonumber(yy);
+            if y < 100 then y = y + 2000; end
+            rest = r2;
+        else
+            y = tonumber(os.date('%Y'));
+        end
+    end
+    if mo < 1 or mo > 12 or d < 1 or d > 31 then return false; end
+    local h, mi, sec;
+    local hh, mm = rest:match('^%s+(%d%d?):(%d%d)%s*$');
+    if hh ~= nil then
+        h, mi = tonumber(hh), tonumber(mm);
+        if h > 23 or mi > 59 then return false; end
+        sec = isEnd and 59 or 0;
+    elseif rest:match('^%s*$') then
+        if isEnd then h, mi, sec = 23, 59, 59; else h, mi, sec = 0, 0, 0; end
+    else
+        return false;
+    end
+    return os.time({ year = y, month = mo, day = d, hour = h, min = mi, sec = sec });
+end
+
+-- From/To boxes + parsed range. Returns from, to (nil = open end), valid.
+local function drawRangeInputs()
+    local okIn = pcall(function()
+        imgui.Text('From'); imgui.SameLine();
+        imgui.PushItemWidth(130);
+        imgui.InputText('##mp_from', manage.from, 32);
+        imgui.PopItemWidth();
+        imgui.SameLine(); imgui.Text('To'); imgui.SameLine();
+        imgui.PushItemWidth(130);
+        imgui.InputText('##mp_to', manage.to, 32);
+        imgui.PopItemWidth();
+    end);
+    if not okIn then
+        imgui.TextDisabled('(From/To boxes unavailable on this Ashita build -- tick rows instead)');
+        return nil, nil, false;
+    end
+    local f = parseWhen(manage.from[1], false);
+    local t = parseWhen(manage.to[1], true);
+    if f == false or t == false then
+        warnText('Can\'t read that date. Use MM/DD, MM/DD HH:MM, MM/DD/YYYY or YYYY-MM-DD HH:MM.');
+        return nil, nil, false;
+    end
+    if f == nil and t == nil then
+        imgui.TextDisabled('Dates: MM/DD, MM/DD HH:MM, MM/DD/YYYY. A blank side is open-ended.');
+        return nil, nil, false;
+    end
+    if f ~= nil and t ~= nil and f > t then
+        warnText('From is after To.');
+        return nil, nil, false;
+    end
+    imgui.TextDisabled(string.format('Range: %s  to  %s',
+        f and os.date('%m/%d/%Y %H:%M', f) or '(beginning)',
+        t and os.date('%m/%d/%Y %H:%M', t) or '(end)'));
+    return f, t, true;
+end
+
+local function inWindow(ts, f, t)
+    if type(ts) ~= 'number' then return false; end
+    if f ~= nil and ts < f then return false; end
+    if t ~= nil and ts > t then return false; end
+    return true;
+end
+
+-- Scrolled list wrapper (falls back to an unscrolled list).
+local function withList(id, height, fn)
+    local ok, open = pcall(imgui.BeginChild, id, { 0, height }, true);
+    if ok then
+        if open ~= false then
+            local fOk, fErr = pcall(fn);
+            if not fOk then imgui.TextDisabled('list error: ' .. tostring(fErr)); end
+        end
+        imgui.EndChild();
+    else
+        fn();
+    end
+end
+
+-- Checkbox row with shift-click runs. rows: array; keyOf(row) -> key.
+local function tickRow(ticks, lastField, rows, i, keyOf, label)
+    local key = keyOf(rows[i]);
+    local on = { ticks[key] == true };
+    if imgui.Checkbox(label, on) then
+        local last = manage[lastField];
+        if shiftHeld() and last ~= nil and rows[last] ~= nil then
+            local a, b = math.min(last, i), math.max(last, i);
+            for j = a, b do ticks[keyOf(rows[j])] = on[1] or nil; end
+        else
+            ticks[key] = on[1] or nil;
+        end
+        manage[lastField] = i;
+    end
+end
+
+local function saveKey(m) return m.file; end
+local function dayKeyOf(d) return d.key; end
+
+-- ---------------------------------------------------------------------------
+-- Party saves page
+-- ---------------------------------------------------------------------------
+local function drawManageSaves()
+    if party_saves == nil or party_saves.delete == nil then
+        imgui.TextDisabled('Party saves are not available.');
+        return;
+    end
+    local list, labels = savesList();
+    imgui.Text(string.format('%d party save(s). Tick saves, then Delete ticked.', #list));
+    imgui.TextDisabled('Shift-click a second box to tick everything between. Tick range ticks saves that STARTED in the range.');
+
+    local f, t, valid = drawRangeInputs();
+    if imgui.Button('Tick range###mp_s_range') and valid then
+        local n = 0;
+        for _, m in ipairs(list) do
+            if inWindow(m.startTime or m.savedAt, f, t) then manage.saveTicks[m.file] = true; n = n + 1; end
+        end
+        manage.message = string.format('ticked %d save(s) in that range', n);
+    end
+    imgui.SameLine();
+    if imgui.Button('Tick all###mp_s_all') then
+        for _, m in ipairs(list) do manage.saveTicks[m.file] = true; end
+    end
+    imgui.SameLine();
+    if imgui.Button('Untick all###mp_s_none') then manage.saveTicks = {}; manage.saveLast = nil; end
+
+    local files = {};
+    for _, m in ipairs(list) do if manage.saveTicks[m.file] then files[#files + 1] = m.file; end end
+    local n = #files;
+    if n > 0 then
+        if confirmButton('saves_ticked', string.format('Delete ticked (%d)', n),
+                string.format('Really delete %d save(s)? Click again', n)) then
+            if state.source == 'save' and state.saveFile ~= nil and manage.saveTicks[state.saveFile] then
+                leaveSave('session');
+            end
+            local ok, r1, _, msg = pcall(party_saves.delete, files);
+            manageMsg(ok and msg or ('delete error: ' .. tostring(r1)));
+            manage.saveTicks = {}; manage.saveLast = nil;
+        end
+    else
+        imgui.TextDisabled('Delete ticked (0)');
+    end
+    imgui.SameLine();
+    if #list > 0 and confirmButton('saves_all', 'Delete ALL saves',
+            string.format('Really delete all %d saves? Click again', #list)) then
+        if state.source == 'save' then leaveSave('session'); end
+        local ok, r1, _, msg = pcall(party_saves.deleteAll);
+        manageMsg(ok and msg or ('delete error: ' .. tostring(r1)));
+        manage.saveTicks = {}; manage.saveLast = nil;
+    end
+
+    withList('##mp_saves_list', 300, function()
+        if #list == 0 then imgui.TextDisabled('No party saves.'); end
+        for i, m in ipairs(list) do
+            local reason = m.reason and ('  [' .. tostring(m.reason) .. ']') or '';
+            tickRow(manage.saveTicks, 'saveLast', list, i, saveKey,
+                labels[i] .. reason .. '##mp_srow_' .. m.file);
+        end
+    end);
+end
+
+-- ---------------------------------------------------------------------------
+-- All time page
+-- ---------------------------------------------------------------------------
+local function cachedDays()
+    local v = alltime_db.daysVersion();
+    if manage.daysCache.version ~= v then
+        manage.daysCache = { version = v, list = alltime_db.days() };
+    end
+    return manage.daysCache.list;
+end
+
+-- start / end of the local calendar day 'YYYY-MM-DD'
+local function dayBounds(key)
+    local y, m, d = key:match('^(%d+)%-(%d+)%-(%d+)$');
+    y, m, d = tonumber(y), tonumber(m), tonumber(d);
+    local a = os.time({ year = y, month = m, day = d, hour = 0, min = 0, sec = 0 });
+    local b = os.time({ year = y, month = m, day = d + 1, hour = 0, min = 0, sec = 0 }) - 1;
+    return a, b;
+end
+
+local function leaveAllTimeIfShown()
+    if state.source == 'alltime' then
+        state.source = 'session';
+        state.mf = nil;
+    end
+end
+
+local function startDelete(ranges)
+    leaveAllTimeIfShown();
+    local ok, dOk, msg = pcall(alltime_db.deleteRanges, ranges);
+    if not (ok and dOk) then manageMsg('delete unavailable: ' .. tostring(ok and msg or dOk)); end
+    manage.dayTicks = {}; manage.dayLast = nil;
+end
+
+local function drawManageAllTime()
+    if alltime_db == nil or alltime_db.beginScan == nil then
+        imgui.TextDisabled('The all-time database is not available.');
+        return;
+    end
+    local kind, prog = alltime_db.jobStatus();
+    if kind ~= nil then
+        imgui.Text(string.format('%s... %d%%', kind == 'scan' and 'Scanning' or 'Deleting',
+            math.floor((prog or 0) * 100)));
+        imgui.TextDisabled('The game keeps running; this works a slice per frame.');
+        return;
+    end
+    local days = cachedDays();
+    if days == nil then
+        imgui.Text('Scan the database to list its days (reads db\\events.jsonl a slice per frame).');
+        if imgui.Button('Scan database###mp_scan') then
+            local ok, sOk, msg = pcall(alltime_db.beginScan);
+            if not (ok and sOk) then manageMsg('scan unavailable: ' .. tostring(ok and msg or sOk)); end
+        end
+        imgui.SameLine();
+        if confirmButton('db_all_noscan', 'Delete ALL events', 'Really empty the whole database? Click again') then
+            leaveAllTimeIfShown();
+            local ok, dOk, msg = pcall(alltime_db.deleteAll);
+            manageMsg(ok and msg or ('delete error: ' .. tostring(dOk)));
+        end
+        return;
+    end
+
+    local total = 0;
+    for _, d in ipairs(days) do total = total + d.count; end
+    imgui.Text(string.format('%d event(s) over %d day(s).', total, #days));
+    imgui.SameLine();
+    if imgui.Button('Rescan###mp_rescan') then pcall(alltime_db.beginScan); end
+    imgui.TextDisabled('Tick days, or type From/To: Tick range ticks whole days, Delete From-To cuts to the minute.');
+
+    local f, t, valid = drawRangeInputs();
+    if imgui.Button('Tick range###mp_d_range') and valid then
+        local n = 0;
+        for _, d in ipairs(days) do
+            local a, b = dayBounds(d.key);
+            if (f == nil or b >= f) and (t == nil or a <= t) then manage.dayTicks[d.key] = true; n = n + 1; end
+        end
+        manage.message = string.format('ticked %d day(s) touching that range', n);
+    end
+    imgui.SameLine();
+    if imgui.Button('Tick all###mp_d_all') then
+        for _, d in ipairs(days) do manage.dayTicks[d.key] = true; end
+    end
+    imgui.SameLine();
+    if imgui.Button('Untick all###mp_d_none') then manage.dayTicks = {}; manage.dayLast = nil; end
+
+    local nDays, nEv = 0, 0;
+    for _, d in ipairs(days) do
+        if manage.dayTicks[d.key] then nDays = nDays + 1; nEv = nEv + d.count; end
+    end
+    if nDays > 0 then
+        if confirmButton('db_days', string.format('Delete ticked days (%d days, %d events)', nDays, nEv),
+                string.format('Really delete %d events? Click again', nEv)) then
+            local ranges = {};
+            for _, d in ipairs(days) do
+                if manage.dayTicks[d.key] then
+                    local a, b = dayBounds(d.key);
+                    ranges[#ranges + 1] = { a, b };
+                end
+            end
+            startDelete(ranges);
+        end
+    else
+        imgui.TextDisabled('Delete ticked days (0)');
+    end
+    imgui.SameLine();
+    if valid then
+        if confirmButton('db_range', 'Delete From-To',
+                string.format('Really delete %s to %s? Click again',
+                    f and os.date('%m/%d %H:%M', f) or 'beginning',
+                    t and os.date('%m/%d %H:%M', t) or 'end')) then
+            startDelete({ { f or -math.huge, t or math.huge } });
+        end
+    else
+        imgui.TextDisabled('Delete From-To');
+    end
+    imgui.SameLine();
+    if confirmButton('db_all', 'Delete ALL events',
+            string.format('Really delete all %d events? Click again', total)) then
+        leaveAllTimeIfShown();
+        local ok, dOk, msg = pcall(alltime_db.deleteAll);
+        manageMsg(ok and msg or ('delete error: ' .. tostring(dOk)));
+        manage.dayTicks = {}; manage.dayLast = nil;
+    end
+
+    withList('##mp_days_list', 300, function()
+        if #days == 0 then imgui.TextDisabled('The database is empty.'); end
+        for i, d in ipairs(days) do
+            local label = string.format('%s %s   %d events   %s-%s##mp_drow_%s',
+                os.date('%m/%d/%Y', d.first), os.date('%a', d.first), d.count,
+                os.date('%H:%M', d.first), os.date('%H:%M', d.last), d.key);
+            tickRow(manage.dayTicks, 'dayLast', days, i, dayKeyOf, label);
+        end
+    end);
+end
+
+local function drawManageBody()
+    local pages = { { 'saves', 'Party saves' }, { 'alltime', 'All time database' } };
+    for i, p in ipairs(pages) do
+        if i > 1 then imgui.SameLine(); end
+        local on = { manage.page == p[1] };
+        if imgui.Checkbox(p[2] .. '##mp_page_' .. p[1], on) and on[1] then manage.page = p[1]; end
+    end
+    warnText('Deleting is permanent -- there is no undo.');
+    imgui.Separator();
+    if manage.page == 'saves' then drawManageSaves(); else drawManageAllTime(); end
+    -- result of the last finished database delete (or a failed job)
+    if alltime_db ~= nil and alltime_db.getLastJob ~= nil then
+        local lj = alltime_db.getLastJob();
+        if lj ~= nil and lj ~= manage.shownJob then
+            manage.shownJob = lj;
+            if lj.kind == 'delete' or not lj.ok then manageMsg(lj.message); end
+        end
+    end
+    if manage.message ~= nil then
+        imgui.Separator();
+        imgui.TextDisabled(manage.message);
+    end
+end
+
+local function drawManageWindow()
+    if not state.manageVisible[1] then return; end
+    local pushed = pushTheme();
+    if imgui.Begin('mobparser manage data', state.manageVisible) then
+        local ok, err = pcall(drawManageBody);
+        if not ok then imgui.TextDisabled('manage data error: ' .. tostring(err)); end
+    end
+    imgui.End();
+    popTheme(pushed);
+end
+
 -- All time / Session (2026-10-30). Session mode: All time, Save export,
 -- Clear data. All-time mode: Session + an 'ALL TIME (N events)' label;
 -- Save export and Clear are hidden since they act on the session only.
@@ -2704,6 +3155,10 @@ local function drawMainBody()
     imgui.SameLine();
     if imgui.Button('Colors') then
         state.colorsVisible[1] = not state.colorsVisible[1];
+    end
+    imgui.SameLine();
+    if imgui.Button('Manage data') then
+        state.manageVisible[1] = not state.manageVisible[1];
     end
     imgui.SameLine();
     if imgui.Button('Report (' .. REPORT_MODES[getReportMode()].label .. ')###mobparser_report') then
@@ -2853,6 +3308,23 @@ local function drawMainWindow()
 
     drawSettings();
     drawColorsWindow();
+    drawManageWindow();
+end
+
+-- Mini DPS window (2026-11-13). Rows come from the same aggregator as the
+-- main table (pets already under their owner), live session only.
+function mobparser_gui._mini.rows()
+    local list = computeRows('actorName', nil, true);
+    return mobparser_gui._mini.lib.prepare(list, getMaxPlayers(), state.trackingOn.damage and state.trackingOn.dps);
+end
+
+function mobparser_gui._mini.draw()
+    if not state.miniVisible[1] then return; end
+    mobparser_gui._mini.lib.render(state.miniVisible, mobparser_gui._mini.rows);
+    if not state.miniVisible[1] then -- closed with its X: remember that
+        settings.data.guiMiniVisible = false;
+        pcall(settings.save);
+    end
 end
 
 -- ===========================================================================
@@ -2862,16 +3334,35 @@ end
 -- Call every frame from mobparser.lua's own d3d_present handler.
 -- First frame only: open the window if the setting says so. Done here
 -- (not at require time) because mobparser.lua loads settings after
--- requiring this file. Missing key (older settings file) = open.
+-- requiring this file. Missing keys can't happen: settings.load() starts
+-- from the defaults (main window off, mini on as of 2026-11-13).
 local openOnLoadApplied = false;
 
 function mobparser_gui.render()
     if not openOnLoadApplied then
         openOnLoadApplied = true;
         if settings.data.guiOpenOnLoad ~= false then state.windowVisible[1] = true; end
+        state.miniVisible[1] = settings.data.guiMiniVisible ~= false;
     end
     pcall(pumpReport);
     drawMainWindow();
+    mobparser_gui._mini.draw();
+end
+
+-- Mini window (2026-11-13) -- wire to /mobparser mini. Saved, so the
+-- choice also decides whether it opens next load.
+function mobparser_gui.setMiniVisible(on)
+    state.miniVisible[1] = (on == true);
+    settings.data.guiMiniVisible = state.miniVisible[1];
+    pcall(settings.save);
+end
+
+function mobparser_gui.toggleMini()
+    mobparser_gui.setMiniVisible(not state.miniVisible[1]);
+end
+
+function mobparser_gui.isMiniVisible()
+    return state.miniVisible[1] == true;
 end
 
 -- Toggles the main window's visibility -- wire to /mobparser gui.
@@ -2885,6 +3376,7 @@ end
 
 -- Offline tests only.
 mobparser_gui._test = {
+    miniRows = function () return mobparser_gui._mini.rows(); end,
     computeIsolation = computeIsolation, computeRows = computeRows, state = state,
     computeCombatSeconds = computeCombatSeconds, computeCombatSecondsSorted = computeCombatSecondsSorted,
     isoResult = isoResult,

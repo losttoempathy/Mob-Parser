@@ -17,8 +17,10 @@ On disk (all under <addon>\db\saves\, git-ignored with the rest of db\):
                            gear:   {"gearState":{id=,Main=name,...},"ids":{Main=itemId,...}}
                            events: one event per line, exactly as the
                                    session held it (session gear ids)
-  Nothing here deletes a save; delete files by hand to remove them (a
-  save whose file is gone shows an error when picked).
+  (2026-11-07) Saves are deleted from the GUI's Manage data window
+  (party_saves.delete / deleteAll): the save file is removed with
+  os.remove and index.jsonl is rewritten without it. Permanent, no undo.
+  A save whose file was removed by hand still shows an error when picked.
 
 Performance: nothing is encoded at the moment of the wipe. export_log.wipe()
 REPLACES its tables rather than clearing them, so the snapshot just keeps
@@ -382,6 +384,90 @@ function party_saves.status()
     return { ready = S.ready, saves = #S.index, pending = #S.jobs, dir = S.dir,
              loaded = S.loaded and S.loaded.file or nil, lastError = S.lastError };
 end
+
+-- ---------------------------------------------------------------------------
+-- Deleting (2026-11-07, Brad's request). Permanent: os.remove, no trash.
+-- ---------------------------------------------------------------------------
+local function writeIndex()
+    local lines = {};
+    for _, m in ipairs(S.index) do
+        local ok, line = pcall(json_encode.encode, m);
+        if ok then lines[#lines + 1] = line; end
+    end
+    local f, err = io.open(S.indexPath, 'wb');
+    if f == nil then
+        setError('rewriting index.jsonl: ' .. tostring(err));
+        return false;
+    end
+    if #lines > 0 then
+        f:write(table.concat(lines, '\n'));
+        f:write('\n');
+    end
+    f:close();
+    return true;
+end
+
+local function fileExists(path)
+    local f = io.open(path, 'rb');
+    if f == nil then return false; end
+    f:close();
+    return true;
+end
+
+-- files: array of file names ({'save_...jsonl', ...}) or a set
+-- ({['save_...jsonl'] = true}). Returns removed, failed, message.
+function party_saves.delete(files)
+    if not S.ready then return 0, 0, 'party saves not initialised'; end
+    local set = {};
+    for k, v in pairs(files or {}) do
+        if type(v) == 'string' then set[v] = true;
+        elseif type(k) == 'string' and v == true then set[k] = true; end
+    end
+    local removed, failed = 0, 0;
+    -- queued saves that were never written: just drop them
+    local jobs = {};
+    for _, j in ipairs(S.jobs) do
+        if set[j.meta.file] then removed = removed + 1; else jobs[#jobs + 1] = j; end
+    end
+    S.jobs = jobs;
+    local kept = {};
+    for _, m in ipairs(S.index) do
+        if set[m.file] then
+            local path = S.dir .. m.file;
+            local ok, err = os.remove(path);
+            if ok or not fileExists(path) then
+                removed = removed + 1;
+            else
+                failed = failed + 1;
+                setError('deleting ' .. m.file .. ': ' .. tostring(err));
+                kept[#kept + 1] = m; -- still on disk: keep listing it
+            end
+        else
+            kept[#kept + 1] = m;
+        end
+    end
+    S.index = kept;
+    writeIndex();
+    local viewFile = (S.loaded and S.loaded.file) or (S.loading and S.loading.file);
+    if viewFile ~= nil and set[viewFile] then party_saves.unloadView(); end
+    S.version = S.version + 1;
+    local msg = string.format('deleted %d party save(s)', removed);
+    if failed > 0 then
+        msg = msg .. string.format(', %d could not be deleted (%s)', failed, tostring(S.lastError));
+    end
+    return removed, failed, msg;
+end
+
+function party_saves.deleteAll()
+    local all = {};
+    for _, m in ipairs(S.index) do all[#all + 1] = m.file; end
+    for _, j in ipairs(S.jobs) do all[#all + 1] = j.meta.file; end
+    return party_saves.delete(all);
+end
+
+-- Forget the zones noted for the running session (a wipe with auto-save
+-- off: the next save must not list zones from the discarded session).
+function party_saves.resetSession() resetCur(); end
 
 -- Offline tests only.
 function party_saves._reset()

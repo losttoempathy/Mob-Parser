@@ -64,7 +64,11 @@ end
 -- meta (nil if the session was empty or saves are unavailable).
 local function saveAndWipe(reason)
     local meta = nil;
-    if party_saves ~= nil and export_log.snapshot ~= nil then
+    -- (2026-11-07) Settings > "Make a party save when the session is
+    -- cleared" (autoPartySave, default on). Off: the session is just wiped.
+    if party_saves ~= nil and mobparser_settings.data.autoPartySave == false then
+        pcall(party_saves.resetSession);
+    elseif party_saves ~= nil and export_log.snapshot ~= nil then
         local ok, res = pcall(party_saves.capture, export_log.snapshot(), reason);
         if ok then meta = res;
         else print(chat.header('mobparser') .. chat.message('party save failed (non-fatal): ' .. tostring(res))); end
@@ -187,7 +191,13 @@ ashita.events.register('load', 'mobparser_load', function()
         end
     end
 
-    print(chat.header('mobparser') .. chat.message('loaded -- /mobparser help'));
+    -- (2026-11-13, user request) say which windows open, since fresh
+    -- installs now start with only the mini window.
+    local fullOn = mobparser_settings.data.guiOpenOnLoad ~= false;
+    local miniOn = mobparser_settings.data.guiMiniVisible ~= false;
+    print(chat.header('mobparser') .. chat.message(string.format(
+        'loaded -- mini DPS window %s (/mobparser mini), full window %s (/mobparser gui). /mobparser help',
+        miniOn and 'on' or 'off', fullOn and 'on' or 'off')));
 end);
 
 ashita.events.register('packet_in', 'mobparser_packet_in', function(e)
@@ -305,8 +315,10 @@ ashita.events.register('command', 'mobparser_command', function(e)
         if party_saves ~= nil then
             local ps = party_saves.status();
             print(chat.header('mobparser') .. chat.message(string.format(
-                'party saves: %d on disk, %d being written. Folder: %s%s',
-                ps.saves, ps.pending, tostring(ps.dir),
+                'party saves: %d on disk, %d being written, auto-save %s. Folder: %s%s',
+                ps.saves, ps.pending,
+                (mobparser_settings.data.autoPartySave ~= false) and 'on' or 'off',
+                tostring(ps.dir),
                 ps.lastError and ('. Last error: ' .. ps.lastError) or '')));
         end
 
@@ -368,6 +380,22 @@ ashita.events.register('command', 'mobparser_command', function(e)
                 'GUI window ' .. (mobparser_gui.isVisible() and 'shown.' or 'hidden.')));
         end
 
+    elseif sub == 'mini' then
+        -- (2026-11-13) Toggles the mini DPS window (mobparser_mini.lua).
+        -- Saved, so it also decides whether the mini opens next load.
+        if mobparser_gui == nil then
+            print(chat.header('mobparser') .. chat.message(
+                'GUI unavailable (failed to load at /addon load time -- check the ' ..
+                'earlier chat message for the error).'));
+        else
+            -- also clears a GUI error shutoff, same as `gui`
+            guiSuspended = false;
+            guiErrorStreak = 0;
+            mobparser_gui.toggleMini();
+            print(chat.header('mobparser') .. chat.message(
+                'mini DPS window ' .. (mobparser_gui.isMiniVisible() and 'shown.' or 'hidden.')));
+        end
+
     elseif sub == 'toggle' then
         -- (2026-11-07) Sent by the window key: same as `gui` but silent,
         -- so pressing the key doesn't print to chat every time.
@@ -398,7 +426,7 @@ ashita.events.register('command', 'mobparser_command', function(e)
     else
         -- Also covers `/mobparser help`.
         print(chat.header('mobparser') .. chat.message(
-            'usage: /mobparser export | wipe | status | gui | report [say|party|linkshell] | debug [on|off] | bind <key>'));
+            'usage: /mobparser export | wipe | status | gui | mini | report [say|party|linkshell] | debug [on|off] | bind <key>'));
         print(chat.header('mobparser') .. chat.message(
             'window key: ' .. ((mobparser_keybind ~= nil and mobparser_keybind.current() ~= nil)
                 and mobparser_keybind.describe(mobparser_keybind.current()) or 'none') ..
@@ -450,11 +478,16 @@ end);
 ashita.events.register('unload', 'mobparser_unload', function()
     -- (2026-11-07) remove the window key, only if mobparser made it.
     if mobparser_keybind ~= nil then pcall(mobparser_keybind.release); end
+    -- (2026-11-07) finish a Manage data scan/delete first, so the new
+    -- events.jsonl is in place before the last flush appends to it.
+    if alltime_db ~= nil and alltime_db.finishJob ~= nil then pcall(alltime_db.finishJob); end
     if alltime_db ~= nil then pcall(alltime_db.flush); end
     -- (2026-10-31) the session is discarded on unload too: save it, and
-    -- write everything still queued now.
+    -- write everything still queued now. (2026-11-07) unless auto-save is off.
     if party_saves ~= nil then
-        pcall(party_saves.capture, export_log.snapshot(), 'unload');
+        if mobparser_settings.data.autoPartySave ~= false then
+            pcall(party_saves.capture, export_log.snapshot(), 'unload');
+        end
         pcall(party_saves.finishAll);
     end
     print(chat.header('mobparser') .. chat.message('unloaded.'));

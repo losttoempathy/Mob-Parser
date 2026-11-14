@@ -37,12 +37,21 @@ local function defaults()
         -- Show the Job column next to the player name (2026-10-29).
         guiShowJob = true,
         -- Open the GUI window automatically when the addon loads
-        -- (2026-10-29, user request: on by default, toggle in Settings).
-        guiOpenOnLoad = true,
+        -- (2026-10-29, toggle in Settings). Default off since 2026-11-13:
+        -- fresh installs open the mini DPS window instead (user request).
+        -- An existing settings file keeps whatever it already says.
+        guiOpenOnLoad = false,
+        -- Mini DPS window (mobparser_mini.lua) shown; /mobparser mini or the
+        -- Settings checkbox flips it and saves (2026-11-13, default on).
+        guiMiniVisible = true,
         -- Wipe the running session (in-memory events) on every zone-in
         -- (2026-10-30, user request: on by default, toggle in Settings).
         -- The all-time database (db\events.jsonl) is not affected.
         clearOnZone = true,
+        -- Make a party save (db\saves\) whenever the session is cleared --
+        -- zone, Clear data, /mobparser wipe, unload (2026-11-07, user
+        -- request: on by default, toggle in Settings).
+        autoPartySave = true,
     };
 end
 

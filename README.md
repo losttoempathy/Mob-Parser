@@ -22,14 +22,22 @@ mobparser reads the combat packets your game client already receives and shows t
    ```
 4. To load it every time, add `/addon load mobparser` to your Ashita startup script (for example `Ashita\scripts\default.txt`).
 
-The window opens on load. Press **Ctrl+M** to show or hide it.
+On load, mobparser opens the small **mini DPS window** and prints a line in chat saying which windows are on. The full window starts closed: press **Ctrl+M** or type `/mobparser gui` to open it. Both choices are remembered.
 
 ### Optional: dlac
 If you use [dlac](https://github.com/henkpoa/dlac), mobparser uses its gear stream as a backup. You don't need it, because mobparser reads your equipped gear straight from the client.
 
 ---
 
-## Using the window
+## Using the windows
+
+### Mini DPS window
+A small, see-through window that lists the current session only: job, name, DPS and share of the party's damage, highest first, with a coloured bar per row.
+
+- Pets count toward their owner, same as the main table.
+- It always shows the running session, even while the full window is looking at All time or a party save.
+- It follows the **max player rows** setting and the damage / DPS tracking toggles.
+- Drag the title bar to move it. Close it with its **X**, `/mobparser mini`, or the checkbox in **Settings**.
 
 ### Main table
 One row per party member: damage, DPS, accuracy, crits, weaponskills, magic, job abilities and more.
@@ -46,7 +54,7 @@ Use the selector at the top of the window:
 | **All time** | Your whole history from the database. Large histories load over a few seconds. |
 | **Party saves** | A snapshot of an earlier session. Pick one from the dropdown. |
 
-Every time a session is cleared (zoning, **Clear data**, `/mobparser wipe` or unloading), mobparser saves it as a party save first, so nothing is lost.
+Every time a session is cleared (zoning, **Clear data**, `/mobparser wipe` or unloading), mobparser saves it as a party save first, so nothing is lost. You can turn this off in **Settings**.
 
 ### Isolation (Iso)
 Click **Iso** on any row to see that player's full breakdown:
@@ -69,14 +77,18 @@ Click **< Full list** to go back.
 |---|---|
 | **Save export** | Writes a timestamped JSON snapshot of the session. The session stays in place. |
 | **Clear data** | Clears the session (click twice to confirm). It's kept as a party save. |
+| **Manage data** | Delete party saves and All time events: tick rows (shift-click for a run) or type a From / To date. Deletes are permanent and need a second click. |
 | **Settings** | Opens the settings window |
 
 ### Settings
 - How many player rows to show (1–18)
 - Show the job column
 - Show enemies (damage mobs did to you)
-- Open the window when mobparser loads
+- Open the full window when mobparser loads (off by default)
+- Show the mini DPS window (on by default)
+- **Switch to mini window**: closes the full window and opens the mini (`/mobparser gui` brings the full window back)
 - Clear session data on zone
+- Make a party save when the session is cleared
 - Chat channel for reports (say, party or linkshell)
 - Per-stat display and tracking toggles
 - Row colors (color editor, or reset to black and grey)
@@ -89,7 +101,8 @@ Settings are saved in `Ashita\config\addons\mobparser\settings.lua`.
 
 | Command | What it does |
 |---|---|
-| `/mobparser gui` | Show or hide the window |
+| `/mobparser gui` | Show or hide the full window |
+| `/mobparser mini` | Show or hide the mini DPS window |
 | `/mobparser bind <key>` | Change the window key (see below) |
 | `/mobparser report [say\|party\|linkshell]` | Post the damage table to chat. With no channel it uses the one set in Settings. |
 | `/mobparser export` | Write a timestamped JSON snapshot. The session is kept. |
@@ -127,19 +140,23 @@ Everything stays in the addon folder on your PC:
 | `debug_log.txt` | Only written while `/mobparser debug on` is set |
 
 - **To reset everything:** unload the addon, then delete the `db` folder.
-- **To remove a party save:** delete its file in `db\saves\`.
+- **To remove party saves or old events:** use **Manage data** in the window.
 - **To update mobparser:** replace the `.lua` files and leave `db\` alone. Your history carries over.
 
 ---
 
 ## Troubleshooting
 
-- **The window doesn't open:** type `/mobparser gui`. If the GUI hit repeated errors, it turns itself off, and `/mobparser gui` turns it back on.
+- **The full window doesn't open:** it's off at load by default. Type `/mobparser gui`, or tick **Open the full window when mobparser loads** in Settings. If the GUI hit repeated errors, it turns itself off, and `/mobparser gui` turns it back on.
 - **Ctrl+M does nothing:** another addon may already use it. Pick another key with `/mobparser bind <key>`.
 - **All time looks empty:** it loads over a few seconds. `/mobparser status` shows whether it's still loading.
 - **Something looks wrong in the numbers:** turn on `/mobparser debug on`, reproduce it, and include `debug_log.txt` and the party save from `db\saves\` with your report.
 
 ---
+
+## Credits
+
+The mini DPS window started as a contribution from Daniel.
 
 ## License
 
