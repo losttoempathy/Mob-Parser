@@ -110,7 +110,11 @@ local function englishName(obj)
 end
 
 local function cleanString(s)
-    if type(s) ~= 'string' or s == '' then return nil; end
+    if type(s) ~= 'string' then return nil; end
+    -- (2026-11-25) monsters.abilities strings come back NUL-terminated
+    -- ("Feather Tickle\0" -- 9,469 TP-move rows); keep what's before it.
+    s = s:match('^[^%z]*');
+    if s == '' then return nil; end
     return s;
 end
 

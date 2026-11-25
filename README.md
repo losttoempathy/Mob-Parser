@@ -1,5 +1,7 @@
 # mobparser
 
+**Version 1.0**
+
 A combat parser for **Final Fantasy XI** on **Ashita v4**, built for the AscensionXI private server.
 
 mobparser reads the combat packets your game client already receives and shows them as a live damage, accuracy and DPS table for you and your party. It keeps every fight in a local database, so you can look back over everything you've parsed.
@@ -109,6 +111,7 @@ Settings are saved in `Ashita\config\addons\mobparser\settings.lua`.
 | `/mobparser wipe` | Clear the session. It's kept as a party save, and the all-time database isn't touched. |
 | `/mobparser status` | Session size, database and party-save status |
 | `/mobparser debug [on\|off]` | Turn the debug log on or off until the next reload |
+| `/mobparser reclassify` | Re-check the all-time database with the current rules, so events saved as unknown by an older version get their proper type. Runs in the background and says when it's done. Keeps the old file as a backup. |
 | `/mobparser help` | List the commands and show the current window key |
 
 ### Window key
@@ -138,10 +141,11 @@ Everything stays in the addon folder on your PC:
 | `db\saves\` | Party saves, one file per cleared session |
 | `mobparser_snapshot_*.json` | Files written by **Save export** or `/mobparser export` |
 | `debug_log.txt` | Only written while `/mobparser debug on` is set |
+| `db\events.jsonl.pre-reclassify-*.bak` | Backup left by `/mobparser reclassify`. Delete it once you're happy with the result. |
 
 - **To reset everything:** unload the addon, then delete the `db` folder.
 - **To remove party saves or old events:** use **Manage data** in the window.
-- **To update mobparser:** replace the `.lua` files and leave `db\` alone. Your history carries over.
+- **To update mobparser:** replace the `.lua` files and leave `db\` alone. Your history carries over. After updating, run `/mobparser reclassify` once so older events pick up the new rules.
 
 ---
 

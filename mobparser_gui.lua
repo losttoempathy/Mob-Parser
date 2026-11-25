@@ -192,6 +192,7 @@ local COUNTS_AS_CRIT = { CRIT = true, RANGED_CRIT = true };
 local HEAL_OUTCOMES = {
     MOB_HEAL = true, RANGED_MOB_HEAL = true, MAGIC_HEAL = true, JA_HEAL = true, WS_HEAL = true,
     ADD_EFFECT_HP_HEAL = true, ADD_EFFECT_HEAL = true, ADD_EFFECT_SPIKES_HEAL = true,
+    PET_TP_MOVE_HEAL = true, -- 2026-11-25 (Healing Breath)
 };
 
 -- ===========================================================================
@@ -576,7 +577,9 @@ local function accumulateRow(c, e, groupField)
         addDmg(r, 'wsDamage', dmg);
         if isMiss then bump(r, 'wsMiss'); end -- MISS / WS_NO_EFFECT
     end
-    if e.type == 'magic' then
+    -- 2026-11-25: MAGIC_FAILED_* = the spell never went off (paralyzed,
+    -- too far, intimidated) -- not a cast.
+    if e.type == 'magic' and outcome:sub(1, 13) ~= 'MAGIC_FAILED_' then
         bump(r, 'magicCount');
         addDmg(r, 'magicDamage', dmg);
         if outcome == 'MAGIC_RESIST' then bump(r, 'magicResist'); end
@@ -736,7 +739,8 @@ local JA_FAILED = { JA_MISS = true, JA_STEAL_FAIL = true, JA_MUG_FAIL = true, JA
 
 -- Add-effect rows: only these carry real damage in `damage` (status / TH /
 -- MP / TP procs export damage 0 or a non-damage amount).
-local AE_DAMAGE = { SKILLCHAIN = true, ADD_EFFECT_HP_DRAIN = true, UNKNOWN_ADD_EFFECT = true };
+local AE_DAMAGE = { SKILLCHAIN = true, ADD_EFFECT_HP_DRAIN = true, UNKNOWN_ADD_EFFECT = true,
+    ADD_EFFECT_DAMAGE = true, ADD_EFFECT_ENSPELL = true }; -- 2026-11-25
 local AE_LABEL = {
     ADD_EFFECT_HP_DRAIN        = 'HP drain (e.g. Drain Samba)',
     ADD_EFFECT_TREASURE_HUNTER = 'Treasure Hunter proc',
@@ -749,7 +753,10 @@ local AE_LABEL = {
     ADD_EFFECT_DISPEL          = 'Dispel proc',
     ADD_EFFECT_STATUS_SPIKES   = 'Status spikes',
     ADD_EFFECT_SPIKES_HEAL     = 'Spikes heal',
-    UNKNOWN_ADD_EFFECT         = 'Unidentified add. effect (enspell etc.)',
+    ADD_EFFECT_DAMAGE          = 'Additional damage proc',      -- 2026-11-25
+    ADD_EFFECT_ENSPELL         = 'Enspell',                     -- 2026-11-25
+    ADD_EFFECT_MP_DRAIN        = 'MP drain (e.g. Aspir Samba)', -- 2026-11-25
+    UNKNOWN_ADD_EFFECT         = 'Unidentified add. effect',
 };
 
 local TYPE_LABEL = {
@@ -874,7 +881,7 @@ local function addEnemy(l, e, t, outcome, dmg, isPetEv)
         if markSeen(l.wsSeen, e) then l.wsUses = l.wsUses + 1; end
         l.wsDmg = l.wsDmg + d;
     elseif t == 'magic' then
-        if markSeen(l.castSeen, e) then l.casts = l.casts + 1; end
+        if outcome:sub(1, 13) ~= 'MAGIC_FAILED_' and markSeen(l.castSeen, e) then l.casts = l.casts + 1; end -- 2026-11-25
         l.magicDmg = l.magicDmg + d;
     elseif t == 'melee' or t == 'ranged' or t == 'pet_melee' then
         l.physDmg = l.physDmg + d;
@@ -1373,7 +1380,7 @@ local function computeIsolation(isoKey, wf, mf, jf)
                     addPhysical(n, outcome, dmg);
                 elseif t == 'magic' then
                     local l = namedLine(iso.magic, actionLabel(e));
-                    markUse(l, e);
+                    if outcome:sub(1, 13) ~= 'MAGIC_FAILED_' then markUse(l, e); end -- 2026-11-25
                     l.count = l.count + 1;
                     if MAGIC_DMG[outcome] then
                         l.hits = l.hits + 1;
@@ -2944,7 +2951,7 @@ local function drawManageAllTime()
     end
     local kind, prog = alltime_db.jobStatus();
     if kind ~= nil then
-        imgui.Text(string.format('%s... %d%%', kind == 'scan' and 'Scanning' or 'Deleting',
+        imgui.Text(string.format('%s... %d%%', kind == 'scan' and 'Scanning' or (kind == 'rewrite' and 'Reclassifying' or 'Deleting'),
             math.floor((prog or 0) * 100)));
         imgui.TextDisabled('The game keeps running; this works a slice per frame.');
         return;

@@ -14,7 +14,7 @@ Commands: /mobparser help.
 
 addon.name    = 'mobparser';
 addon.author  = 'mobparser project';
-addon.version = '0.3.0-capture-export-pivot';
+addon.version = '1.0';
 addon.desc    = 'Read-only combat capture, all-time database and party saves, with an in-game GUI.';
 
 -- Redundant with Ashita's own search path; kept as cheap insurance.
@@ -131,6 +131,7 @@ end
 local GUI_MAX_CONSECUTIVE_ERRORS = 5;
 local guiErrorStreak = 0;
 local guiSuspended = false;
+local reclassifyRunning = false; -- (2026-11-25) /mobparser reclassify in progress
 
 ashita.events.register('load', 'mobparser_load', function()
     mobparser_settings.load();
@@ -322,6 +323,27 @@ ashita.events.register('command', 'mobparser_command', function(e)
                 ps.lastError and ('. Last error: ' .. ps.lastError) or '')));
         end
 
+    elseif sub == 'reclassify' then
+        -- (2026-11-25) Re-run old UNKNOWN rows in db\events.jsonl through the
+        -- current classify.lua (see reclassify.lua). Local files only. The
+        -- original is kept as events.jsonl.pre-reclassify-<date>.bak.
+        local okR, reclassify = pcall(require, 'reclassify');
+        if alltime_db == nil or alltime_db.beginRewrite == nil then
+            print(chat.header('mobparser') .. chat.message('reclassify unavailable -- database module failed to load.'));
+        elseif not okR then
+            print(chat.header('mobparser') .. chat.message('reclassify unavailable: ' .. tostring(reclassify)));
+        else
+            local ok, msg = alltime_db.beginRewrite(reclassify.transform,
+                reclassify.backupPath(alltime_db.eventsPath()));
+            if ok then
+                reclassifyRunning = true;
+                print(chat.header('mobparser') .. chat.message(
+                    'reclassifying the all-time database in the background -- a message will show when it is done.'));
+            else
+                print(chat.header('mobparser') .. chat.message('reclassify: ' .. tostring(msg)));
+            end
+        end
+
     elseif sub == 'export' then
         -- See doExport() above (shared with the GUI 'Save export' button).
         local _, msg = doExport();
@@ -426,7 +448,7 @@ ashita.events.register('command', 'mobparser_command', function(e)
     else
         -- Also covers `/mobparser help`.
         print(chat.header('mobparser') .. chat.message(
-            'usage: /mobparser export | wipe | status | gui | mini | report [say|party|linkshell] | debug [on|off] | bind <key>'));
+            'usage: /mobparser export | wipe | status | gui | mini | report [say|party|linkshell] | debug [on|off] | bind <key> | reclassify'));
         print(chat.header('mobparser') .. chat.message(
             'window key: ' .. ((mobparser_keybind ~= nil and mobparser_keybind.current() ~= nil)
                 and mobparser_keybind.describe(mobparser_keybind.current()) or 'none') ..
@@ -442,6 +464,12 @@ ashita.events.register('d3d_present', 'mobparser_present', function()
         local okT, errT = pcall(alltime_db.tick);
         if not okT then
             reportError('database flush error: ', errT); -- throttled (2026-10-30)
+        end
+        if reclassifyRunning and alltime_db.jobStatus() == nil then -- (2026-11-25)
+            reclassifyRunning = false;
+            local lj = alltime_db.getLastJob();
+            print(chat.header('mobparser') .. chat.message('reclassify: ' ..
+                tostring(lj and lj.message or 'finished')));
         end
     end
     -- (2026-10-31) party saves: writes queued saves / loads a picked one,

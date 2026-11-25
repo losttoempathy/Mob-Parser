@@ -73,6 +73,9 @@ classify.MSG = {
     -- that never went off because the mob was out of range. A use-failure,
     -- not a swing: see classify.OUTCOME.TOO_FAR.
     TOO_FAR_AWAY = 78,
+    -- 2026-11-25 (AscensionXI audit of db/events.jsonl, LSB msg_basic.h names):
+    TARGET_DODGES = 32,   -- TargetDodges "<target> dodges the attack." (80 melee rows)
+    BARRAGE_DAMAGE = 157, -- UsesBarrageTakesDamage, ranged, param = total damage (38 RNG rows)
     RESIST      = 85,
     -- DEATH       = 97,  -- REMOVED 2026-07-29: no real xi.msg.basic ID 97, and was never referenced anywhere in this file (dead even before the audit). Real "target defeated" message is MOB_KILL(6)/DEFEATS_TARG, already mapped above.
     EFFECT_FAIL = 114,
@@ -166,6 +169,21 @@ classify.MSG = {
     SKILLCHAIN_SCISSION           = 299, -- CONFIRMED 2026-10-29, live capture + chat log
     SKILLCHAIN_DETONATION         = 300, -- CONFIRMED 2026-10-29, live capture + chat log
     SKILLCHAIN_IMPACTION          = 301, -- CONFIRMED 2026-10-29, live capture + chat log
+    -- 2026-11-25: the rest of the 288-302 sequence, seen as add-effect
+    -- messages on WS packets (1,027 rows). Not in msg_basic.h (neither are
+    -- the log-confirmed 297/299-301), but every row's WS fits the property:
+    -- Penta Thrust -> Compression/Gravitation, Shadow of Death -> Induration,
+    -- Vorpal Thrust -> Transfixion, Red Lotus Blade -> Liquefaction, Raging
+    -- Axe -> Fusion, Fast Blade -> Distortion, Sturmwind -> Fragmentation.
+    -- 288 Light / 289 Darkness not seen yet, so not added.
+    SKILLCHAIN_GRAVITATION        = 290,
+    SKILLCHAIN_FRAGMENTATION      = 291,
+    SKILLCHAIN_DISTORTION         = 292,
+    SKILLCHAIN_FUSION             = 293,
+    SKILLCHAIN_COMPRESSION        = 294,
+    SKILLCHAIN_LIQUEFACTION       = 295,
+    SKILLCHAIN_INDURATION         = 296,
+    SKILLCHAIN_TRANSFIXION        = 298,
     SKILLCHAIN_COSMIC_ELUCIDATION = 302, -- CONFIRMED real (xi.msg.basic)
 };
 
@@ -193,6 +211,14 @@ classify.SKILLCHAIN_PROPERTY_BY_MSG = {
     -- [classify.MSG.SKILLCHAIN_LIQUEFACTION]       = 'Liquefaction',    -- REMOVED 2026-07-29
     -- [classify.MSG.SKILLCHAIN_INDURATION]         = 'Induration',      -- REMOVED 2026-07-29
     -- [classify.MSG.SKILLCHAIN_TRANSFIXION]        = 'Transfixion',     -- REMOVED 2026-07-29, not yet observed
+    [classify.MSG.SKILLCHAIN_GRAVITATION]        = 'Gravitation',     -- 2026-11-25
+    [classify.MSG.SKILLCHAIN_FRAGMENTATION]      = 'Fragmentation',   -- 2026-11-25
+    [classify.MSG.SKILLCHAIN_DISTORTION]         = 'Distortion',      -- 2026-11-25
+    [classify.MSG.SKILLCHAIN_FUSION]             = 'Fusion',          -- 2026-11-25
+    [classify.MSG.SKILLCHAIN_COMPRESSION]        = 'Compression',     -- 2026-11-25
+    [classify.MSG.SKILLCHAIN_LIQUEFACTION]       = 'Liquefaction',    -- 2026-11-25
+    [classify.MSG.SKILLCHAIN_INDURATION]         = 'Induration',      -- 2026-11-25
+    [classify.MSG.SKILLCHAIN_TRANSFIXION]        = 'Transfixion',     -- 2026-11-25
     [classify.MSG.SKILLCHAIN_REVERBERATION]      = 'Reverberation',   -- RESTORED 2026-10-29 (live capture)
     [classify.MSG.SKILLCHAIN_SCISSION]           = 'Scission',        -- RESTORED 2026-10-29 (live capture)
     [classify.MSG.SKILLCHAIN_DETONATION]         = 'Detonation',      -- RESTORED 2026-10-29 (live capture)
@@ -251,6 +277,15 @@ classify.ADD_EFFECT_MSG = {
     --   classify.addEffect for the damage=0 / statusId fix.
     HP_DRAIN        = 161,
     TREASURE_HUNTER = 603,
+
+    -- 2026-11-25 (events.jsonl audit; ids were already in classify.MSG as
+    -- ENASPIR/ENDAMAGE/ENSPELL but never wired into addEffect):
+    -- MP_DRAIN 162 AddEffectMPDrained -- 66 rows, DNC (Aspir Samba); param = MP.
+    -- DAMAGE   163 AddEffectDamage -- 3,127 rows, RNG/WAR/MNK procs; param = dmg.
+    -- ENSPELL  229 AddEffectAdditionalDamage -- 32,194 rows, 98% RDM; param = dmg.
+    MP_DRAIN        = 162,
+    DAMAGE          = 163,
+    ENSPELL         = 229,
 };
 
 -- Job ability message IDs (2026-07-29) -- CONFIRMED against the same
@@ -479,6 +514,8 @@ classify.JA_MSG = {
     --   is unknown, so it's kept as effectParam, not interpreted.
     HEAL_TARGET_AOE = 263,
     DAZE_LETHARGIC  = 519,
+    DAZE_SLUGGISH   = 520, -- 2026-11-25: Box Step (abilities.sql box_step message1=520), param = daze level, 427 rows
+    DAMAGE_STUN     = 522, -- 2026-11-25: Violent Flourish (message1=522) "takes <n> damage and is stunned", 63 rows
     NO_MESSAGE      = 0,
 };
 
@@ -941,6 +978,30 @@ classify.OUTCOME = {
     -- wired into dispatch (same reasoning as the JA use-failure messages
     -- above). (The unused classify.PET_MSG table was removed 2026-10-30.)
     PET_NO_EFFECT = 'PET_NO_EFFECT',
+
+    -- 2026-11-25 (events.jsonl audit) --------------------------------
+    ADD_EFFECT_DAMAGE   = 'ADD_EFFECT_DAMAGE',   -- 163, damage = proc damage
+    ADD_EFFECT_ENSPELL  = 'ADD_EFFECT_ENSPELL',  -- 229, damage = enspell damage
+    ADD_EFFECT_MP_DRAIN = 'ADD_EFFECT_MP_DRAIN', -- 162, damage = 0, effectParam = MP drained
+    RANGED_BARRAGE      = 'RANGED_BARRAGE',      -- 157, damage = Barrage total (not a hit/miss roll)
+    -- Ranged-shot messages (352/353/354) on a category-3 packet. Only seen
+    -- on actionId 195 (RNG), which is not a stock WS; probably the custom
+    -- Decoy Shot (unconfirmed). JA_ prefix => the router types it
+    -- 'job_ability' (Brad's call 2026-11-25). JA_DAMAGE / JA_MISS so the GUI
+    -- counts it like any damaging JA; `shot` = 'hit' | 'crit' | 'miss'.
+    MOB_TP_DRAIN_HP       = 'MOB_TP_DRAIN_HP',       -- 187 / 281, damage = HP drained from you
+    MOB_TP_TP_REDUCED     = 'MOB_TP_TP_REDUCED',     -- 362, damage = 0, effectParam = TP after
+    MOB_TP_NO_EFFECT      = 'MOB_TP_NO_EFFECT',      -- 189 / 283
+    MOB_TP_STATUS_REMOVED = 'MOB_TP_STATUS_REMOVED', -- 159, statusId = effect erased
+    PET_TP_MOVE_HEAL         = 'PET_TP_MOVE_HEAL',         -- 318, damage = HP healed (a heal)
+    PET_TP_MOVE_BURST_DAMAGE = 'PET_TP_MOVE_BURST_DAMAGE', -- 379, damage = burst damage
+    PET_TP_MOVE_MISS         = 'PET_TP_MOVE_MISS',         -- 324
+    -- Spell never went off: not a cast. Shared MAGIC_FAILED_ prefix is what
+    -- the GUI checks to leave these out of cast counts.
+    MAGIC_FAILED_PARALYZED   = 'MAGIC_FAILED_PARALYZED',   -- 84
+    MAGIC_FAILED_TOO_FAR     = 'MAGIC_FAILED_TOO_FAR',     -- 78 / 328
+    MAGIC_FAILED_INTIMIDATED = 'MAGIC_FAILED_INTIMIDATED', -- 106
+    MAGIC_SHADOW_ABSORB      = 'MAGIC_SHADOW_ABSORB',      -- 31, cast but eaten by a shadow
 };
 
 -- ---------------------------------------------------------------------
@@ -1009,6 +1070,9 @@ function classify.offense(result)
     if msg == classify.MSG.DODGE then
         return classify.OUTCOME.DODGE, 0;
     end
+    if msg == classify.MSG.TARGET_DODGES then -- 2026-11-25
+        return classify.OUTCOME.DODGE, 0;
+    end
     if msg == classify.MSG.SHADOWS then
         return classify.OUTCOME.SHADOWS, 0;
     end
@@ -1063,6 +1127,18 @@ function classify.defense(result)
         -- understood outcome (mob's own melee healed itself off you),
         -- not an unknown -- does not carry real damage either way.
         return classify.OUTCOME.NO_EFFECT_SELF, 0;
+    end
+
+    -- 2026-11-25: the mirror of classify.offense's counter case -- YOU
+    -- countered the mob's swing (AttackCounteredDamage, spike 33). 1,146
+    -- defense rows, Lift on WAR (custom Retaliation) every time. Excluded
+    -- from hit/miss like the offense side.
+    if msg == 0 and result.has_spike_effect
+        and result.spike_effect_message == classify.MSG.SPIKE_COUNTER then
+        return classify.OUTCOME.COUNTERED, 0, { counterDamage = result.spike_effect_param };
+    end
+    if msg == classify.MSG.TARGET_DODGES then
+        return classify.OUTCOME.DODGE, 0;
     end
 
     -- 1. Evade (message MISS on the defense side)
@@ -1190,6 +1266,7 @@ end
 
 local WS_OUTCOME_BY_MSG = {
     [classify.WS_MSG.DAMAGE]      = classify.OUTCOME.WS_DAMAGE,
+    [264]                         = classify.OUTCOME.WS_DAMAGE, -- 2026-11-25: DamageSecondary, AoE WS on extra targets; chat log "AOE # -> <mob>" (9 rows)
     [classify.WS_MSG.NO_EFFECT]   = classify.OUTCOME.WS_NO_EFFECT,
     -- RESIST_STILL_DAMAGES dispatch entry REMOVED 2026-07-29 (constant no longer defined -- no real xi.msg.basic ID found)
 
@@ -1254,6 +1331,16 @@ local WS_OUTCOME_BY_MSG = {
 local function classifyWeaponskill(result, genericFn)
     if result.message == classify.MSG.MISS_TP then
         return classify.OUTCOME.MISS, 0;
+    end
+    -- 2026-11-25: ranged-shot messages on category 3 (actionId 195, RNG
+    -- only, 1,815 rows; see classify.OUTCOME's 2026-11-25 block). JA_*
+    -- outcome => typed job_ability by combat_router.
+    if result.message == classify.MSG.RANGEHIT then
+        return classify.OUTCOME.JA_DAMAGE, result.param or 0, { shot = 'hit' };
+    elseif result.message == classify.MSG.RANGECRIT then
+        return classify.OUTCOME.JA_DAMAGE, result.param or 0, { shot = 'crit' };
+    elseif result.message == classify.MSG.RANGEMISS then
+        return classify.OUTCOME.JA_MISS, 0, { shot = 'miss' };
     end
     local wsOutcome = WS_OUTCOME_BY_MSG[result.message];
     if wsOutcome == classify.OUTCOME.WS_STATUS_LANDED or wsOutcome == classify.OUTCOME.WS_STATUS_REMOVED then
@@ -1345,14 +1432,25 @@ local MOB_TP_OUTCOME_BY_MSG = {
     [classify.MAGIC_MSG.DAMAGE_NO_PREFIX] = classify.OUTCOME.MOB_TP_DAMAGE,  -- 264
     [classify.MSG.MISS_TP]                = classify.OUTCOME.MOB_TP_MISS,    -- 188
     [classify.WS_MSG.STATUS_LANDED]       = classify.OUTCOME.MOB_TP_STATUS_LANDED, -- 242
+    -- 2026-11-25 (events.jsonl audit, names from LSB msg_basic.h):
+    [classify.WS_MSG.DRAIN_HP]  = classify.OUTCOME.MOB_TP_DRAIN_HP,       -- 187 Blood Drain, Blood Saber (267 rows)
+    [281]                       = classify.OUTCOME.MOB_TP_DRAIN_HP,       -- 281 TargetHPDrained, AoE secondary of 187 (34)
+    [classify.WS_MSG.TP_REDUCED] = classify.OUTCOME.MOB_TP_TP_REDUCED,    -- 362 Feather Tickle (870)
+    [classify.MAGIC_MSG.STATUS_LANDED_NO_PREFIX] = classify.OUTCOME.MOB_TP_STATUS_LANDED, -- 277 Ultrasonics, param 148 (797)
+    [classify.WS_MSG.NO_EFFECT] = classify.OUTCOME.MOB_TP_NO_EFFECT,      -- 189 Snatch Morsel (712)
+    [classify.MAGIC_MSG.NO_EFFECT_NO_PREFIX] = classify.OUTCOME.MOB_TP_NO_EFFECT, -- 283 Geist Wall, Gravity Field (23)
+    [classify.WS_MSG.STATUS_DISAPPEARS] = classify.OUTCOME.MOB_TP_STATUS_REMOVED, -- 159 Snatch Morsel / Geist Wall (76)
+    [classify.MAGIC_MSG.EVADES] = classify.OUTCOME.MOB_TP_MISS,           -- 282 TargetEvades (109)
 };
 
 local function classifyMonsterTpMove(result, genericFn)
     local outcome = MOB_TP_OUTCOME_BY_MSG[result.message];
-    if outcome == classify.OUTCOME.MOB_TP_DAMAGE then
+    if outcome == classify.OUTCOME.MOB_TP_DAMAGE or outcome == classify.OUTCOME.MOB_TP_DRAIN_HP then
         return outcome, result.param or 0;
-    elseif outcome == classify.OUTCOME.MOB_TP_STATUS_LANDED then
+    elseif outcome == classify.OUTCOME.MOB_TP_STATUS_LANDED or outcome == classify.OUTCOME.MOB_TP_STATUS_REMOVED then
         return outcome, 0, { statusId = result.param };
+    elseif outcome == classify.OUTCOME.MOB_TP_TP_REDUCED then
+        return outcome, 0, { effectParam = result.param };
     elseif outcome ~= nil then
         return outcome, 0;
     end
@@ -1431,6 +1529,9 @@ local ADD_EFFECT_OUTCOME_BY_MSG = {
     [classify.ADD_EFFECT_MSG.HEAL]          = classify.OUTCOME.ADD_EFFECT_HEAL,
     [classify.ADD_EFFECT_MSG.HP_DRAIN]        = classify.OUTCOME.ADD_EFFECT_HP_DRAIN,        -- 2026-10-29
     [classify.ADD_EFFECT_MSG.TREASURE_HUNTER] = classify.OUTCOME.ADD_EFFECT_TREASURE_HUNTER, -- 2026-10-29
+    [classify.ADD_EFFECT_MSG.DAMAGE]          = classify.OUTCOME.ADD_EFFECT_DAMAGE,   -- 2026-11-25
+    [classify.ADD_EFFECT_MSG.ENSPELL]         = classify.OUTCOME.ADD_EFFECT_ENSPELL,  -- 2026-11-25
+    [classify.ADD_EFFECT_MSG.MP_DRAIN]        = classify.OUTCOME.ADD_EFFECT_MP_DRAIN, -- 2026-11-25
 };
 
 ---@param result table  one hit's normalized result (has_add_effect, add_effect_animation, add_effect_param, add_effect_message)
@@ -1483,6 +1584,9 @@ function classify.addEffect(result)
             return addEffectOutcome, 0, raw;
         elseif addEffectOutcome == classify.OUTCOME.ADD_EFFECT_TREASURE_HUNTER then
             raw.thLevel = addDamage;
+            return addEffectOutcome, 0, raw;
+        elseif addEffectOutcome == classify.OUTCOME.ADD_EFFECT_MP_DRAIN then
+            raw.effectParam = addDamage; -- MP, not HP damage (2026-11-25)
             return addEffectOutcome, 0, raw;
         end
         return addEffectOutcome, addDamage, raw;
@@ -1654,6 +1758,8 @@ classify.JA_OUTCOME_BY_MSG = {
     -- 2026-10-29 (see classify.JA_MSG's 2026-10-29 note)
     [classify.JA_MSG.HEAL_TARGET_AOE] = classify.OUTCOME.JA_HEAL,
     [classify.JA_MSG.DAZE_LETHARGIC]  = classify.OUTCOME.JA_DAZE_LANDED,
+    [classify.JA_MSG.DAZE_SLUGGISH]   = classify.OUTCOME.JA_DAZE_LANDED, -- 2026-11-25
+    [classify.JA_MSG.DAMAGE_STUN]     = classify.OUTCOME.JA_DAMAGE,      -- 2026-11-25
     [classify.JA_MSG.NO_MESSAGE]      = classify.OUTCOME.JA_NO_MESSAGE,
 };
 
@@ -1739,6 +1845,7 @@ local RANGED_OUTCOME_BY_MSG = {
     [classify.MSG.RANGECRIT]        = classify.OUTCOME.RANGED_CRIT,
     [classify.MSG.RANGEMISS]        = classify.OUTCOME.RANGED_MISS,
     [classify.MSG.RANGE_NO_EFFECT]  = classify.OUTCOME.RANGED_NO_EFFECT,
+    [classify.MSG.SHADOWS]          = classify.OUTCOME.SHADOWS, -- 2026-11-25: shot eaten by a shadow, chat log "# shadow absorbed by" (10 rows)
     -- [classify.MSG.RANGE_MOBHEAL]    = classify.OUTCOME.RANGED_MOB_HEAL,
     -- DISABLED 2026-07-29: classify.MSG.RANGE_MOBHEAL (id 382) was
     -- fabricated -- no real xi.msg.basic entry found under any name.
@@ -1747,6 +1854,9 @@ local RANGED_OUTCOME_BY_MSG = {
 };
 
 local function classifyRanged(result)
+    if result.message == classify.MSG.BARRAGE_DAMAGE then -- 2026-11-25
+        return classify.OUTCOME.RANGED_BARRAGE, result.param or 0;
+    end
     local outcome = RANGED_OUTCOME_BY_MSG[result.message];
     if outcome == nil then
         return classify.OUTCOME.UNKNOWN, 0, unknownRaw(result);
@@ -1812,6 +1922,25 @@ local function classifyPetTpMove(result)
     end
     if result.message == classify.PET_TP_MSG.STATUS_GAIN then
         return classify.OUTCOME.PET_TP_MOVE_STATUS_GAIN, 0, { statusId = result.param };
+    end
+    -- 2026-11-25 (events.jsonl audit, msg_basic.h names)
+    local msg = result.message;
+    if msg == classify.JA_MSG.HEAL_TARGET_3 then -- 318 Healing Breath II/III, Healing Ruby
+        return classify.OUTCOME.PET_TP_MOVE_HEAL, result.param or 0;
+    end
+    if msg == classify.MAGIC_MSG.BURST_DAMAGE_FROM_JA then -- 379 wyvern breath magic burst
+        return classify.OUTCOME.PET_TP_MOVE_BURST_DAMAGE, result.param or 0;
+    end
+    if msg == classify.JA_MSG.MISS_2 then -- 324 Crescent Fang, Claw, Double Punch
+        return classify.OUTCOME.PET_TP_MOVE_MISS, 0;
+    end
+    -- 364/365 Ecliptic Growl, 146/147 Ecliptic Howl (param 0, buff has no
+    -- single status), 319 Hastega / Crimson Howl, 267 Rolling Thunder
+    if msg == classify.JA_MSG.STATUS_ALL_PARAMS_BOOSTED or msg == classify.JA_MSG.STATUS_ALL_PARAMS_BOOSTED_NO_ACTOR
+        or msg == classify.JA_MSG.STATUS_LANDED_ACC_EVA_UP or msg == classify.JA_MSG.STATUS_LANDED_ACC_EVA_UP_NO_ACTOR
+        or msg == classify.JA_MSG.STATUS_GAINS or msg == 267 then
+        local p = result.param;
+        return classify.OUTCOME.PET_TP_MOVE_STATUS_GAIN, 0, { statusId = (p ~= nil and p > 0) and p or nil };
     end
     -- Not silently discarded -- an unrecognized category-13 message is
     -- genuinely expected sometimes given how little of this category's
@@ -1909,6 +2038,24 @@ local MAGIC_OUTCOME_BY_MSG = {
     [classify.MAGIC_MSG.REMOVE_EFFECT]       = classify.OUTCOME.MAGIC_REMOVE_EFFECT,
     [classify.MAGIC_MSG.REMOVE_EFFECT_COUNT] = classify.OUTCOME.MAGIC_REMOVE_EFFECT_COUNT,
     [classify.MAGIC_MSG.ABSORB_AILMENT]      = classify.OUTCOME.MAGIC_ABSORB_AILMENT,
+
+    -- 2026-11-25 (events.jsonl audit, msg_basic.h names). All damage 0.
+    [84]  = classify.OUTCOME.MAGIC_FAILED_PARALYZED,   -- IsParalyzed2, 635 rows, mostly no spell id
+    [classify.MSG.TOO_FAR_AWAY] = classify.OUTCOME.MAGIC_FAILED_TOO_FAR, -- 78
+    [328] = classify.OUTCOME.MAGIC_FAILED_TOO_FAR,     -- TooFarAwayRed (pets)
+    [106] = classify.OUTCOME.MAGIC_FAILED_INTIMIDATED, -- IsIntimidated
+    [classify.MSG.SHADOWS] = classify.OUTCOME.MAGIC_SHADOW_ABSORB, -- 31, param = shadows used
+    [classify.MSG.COMP_RESIST] = classify.OUTCOME.MAGIC_RESIST, -- 655 complete resist
+    [273] = classify.OUTCOME.MAGIC_VANISHES,           -- TargetTeleport "<target> vanishes." (Teleport-*)
+};
+
+-- 2026-11-25: outcomes above whose param is NOT damage.
+local MAGIC_ZERO_DAMAGE = {
+    [classify.OUTCOME.MAGIC_FAILED_PARALYZED] = true,
+    [classify.OUTCOME.MAGIC_FAILED_TOO_FAR] = true,
+    [classify.OUTCOME.MAGIC_FAILED_INTIMIDATED] = true,
+    [classify.OUTCOME.MAGIC_SHADOW_ABSORB] = true,
+    [classify.OUTCOME.MAGIC_VANISHES] = true,
 };
 
 -- Stat-absorb message -> stat name, kept separate from
@@ -1951,6 +2098,7 @@ local function classifyMagic(result)
         or outcome == classify.OUTCOME.MAGIC_ERASE then
         return outcome, 0, { statusId = result.param };
     end
+    if MAGIC_ZERO_DAMAGE[outcome] then return outcome, 0; end
     return outcome, result.param or 0;
 end
 

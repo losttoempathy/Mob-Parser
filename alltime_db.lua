@@ -530,9 +530,118 @@ local function finishJob(J)
 end
 
 -- Returns true when no job is left.
+-- (2026-11-25) Rewrite job: streams events.jsonl line by line through
+-- J.transform(line) -> new line, or nil to keep the line as is. Streams
+-- instead of reading the whole file (the delete job's way) because the
+-- file is ~200 MB and the game client is 32-bit. The original is kept as
+-- J.backupPath; the rewritten copy is built in events.jsonl.tmp.
+local function finishRewrite(J)
+    if #J.buf > 0 then J.out:write(table.concat(J.buf, '\n')); J.out:write('\n'); end
+    J.out:close(); J.out = nil;
+    J.inF:close(); J.inF = nil;
+    local ok, msg = true, nil;
+    local bOk, bErr = os.rename(db.eventsPath, J.backupPath);
+    if not bOk then
+        ok = false;
+        msg = 'could not back up events.jsonl (' .. tostring(bErr) ..
+              ') -- nothing changed; the rewritten copy is in ' .. J.tmpPath;
+    else
+        local rOk, rErr = os.rename(J.tmpPath, db.eventsPath);
+        if not rOk then
+            os.rename(J.backupPath, db.eventsPath); -- put the original back
+            ok = false;
+            msg = 'could not swap in the rewritten file (' .. tostring(rErr) ..
+                  ') -- original restored; the rewritten copy is in ' .. J.tmpPath;
+        end
+    end
+    if ok then
+        db.eventsNeedNl = false;
+        for _, line in ipairs(db.pendingEvents) do
+            local ts = lineTimestamp(line);
+            if ts ~= nil then noteDay(J.days, ts); end
+        end
+        db.days = J.days;
+        db.daysVersion = db.daysVersion + 1;
+        if db.loaded then -- in-memory copy is the old version; reload on next All time
+            db.loaded = false;
+            db.events = {};
+            db.version = db.version + 1;
+        end
+        msg = string.format('reclassified %d of %d event(s)%s. Backup: %s',
+            J.changed, J.kept,
+            J.failed > 0 and string.format(' (%d line(s) could not be read, kept as is)', J.failed) or '',
+            J.backupPath);
+    else
+        setError(msg);
+    end
+    db.lastJob = { kind = 'rewrite', ok = ok, removed = 0, kept = J.kept, changed = J.changed, message = msg };
+    db.job = nil;
+    db.lastFlush = clock();
+end
+
+local function rewriteStep(J, budget)
+    local deadline = clock() + (budget or LOAD_BUDGET_SECONDS);
+    local n = 0;
+    while true do
+        local line = J.inF:read('*l');
+        if line == nil then break; end
+        line = line:gsub('\r$', '');
+        if line:find('%S') then
+            local okT, newLine = pcall(J.transform, line);
+            if not okT then
+                J.failed = J.failed + 1;
+            elseif newLine ~= nil then
+                line = newLine;
+                J.changed = J.changed + 1;
+            end
+            J.kept = J.kept + 1;
+            local ts = lineTimestamp(line);
+            if ts ~= nil then noteDay(J.days, ts); end
+            J.buf[#J.buf + 1] = line;
+            if #J.buf >= WRITE_CHUNK then
+                J.out:write(table.concat(J.buf, '\n'));
+                J.out:write('\n');
+                J.buf = {};
+            end
+        end
+        n = n + 1;
+        if n % 32 == 0 and clock() >= deadline then return false; end
+    end
+    finishRewrite(J);
+    return true;
+end
+
+function alltime_db.beginRewrite(transform, backupPath)
+    if not db.ready then return false, 'database not initialised'; end
+    if db.job ~= nil then return false, 'busy -- a scan or delete is already running'; end
+    if db.loading ~= nil then return false, 'busy -- All time is still loading, try again in a moment'; end
+    if type(transform) ~= 'function' or type(backupPath) ~= 'string' then return false, 'bad arguments'; end
+    alltime_db.flush();
+    if #db.pendingEvents > 0 or #db.pendingGear > 0 then
+        return false, 'could not write pending events first: ' .. tostring(db.lastError);
+    end
+    local inF, err = io.open(db.eventsPath, 'rb');
+    if inF == nil then return false, 'could not open events.jsonl: ' .. tostring(err); end
+    local size = inF:seek('end') or 0;
+    inF:seek('set', 0);
+    local tmpPath = db.eventsPath .. '.tmp';
+    local out, err2 = io.open(tmpPath, 'wb');
+    if out == nil then
+        inF:close();
+        return false, 'could not open ' .. tmpPath .. ': ' .. tostring(err2);
+    end
+    db.job = { kind = 'rewrite', inF = inF, size = size, out = out, buf = {},
+               transform = transform, changed = 0, kept = 0, failed = 0, removed = 0,
+               days = {}, tmpPath = tmpPath, backupPath = backupPath };
+    return true, 'reclassifying';
+end
+
+function alltime_db.eventsPath() return db.eventsPath; end
+
 function alltime_db.jobStep(budget)
     local J = db.job;
     if J == nil then return true; end
+    if J.kind == 'rewrite' then return rewriteStep(J, budget); end
     local deadline = clock() + (budget or LOAD_BUDGET_SECONDS);
     local content, len = J.content, #J.content;
     local n = 0;
@@ -600,6 +709,10 @@ end
 function alltime_db.jobStatus()
     local J = db.job;
     if J == nil then return nil, nil; end
+    if J.kind == 'rewrite' then -- (2026-11-25) streamed, progress by file position
+        if J.size == 0 or J.inF == nil then return J.kind, 1; end
+        return J.kind, (J.inF:seek('cur') or 0) / J.size;
+    end
     if #J.content == 0 then return J.kind, 1; end
     return J.kind, (J.pos - 1) / #J.content;
 end

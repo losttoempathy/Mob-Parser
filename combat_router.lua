@@ -196,6 +196,7 @@ combat_router.LIFTED_FIELDS = {
     'effectParam',   -- uninterpreted param (message-0 abilities, e.g. Resonance)
     'counterDamage', -- damage the attacker took from a mob's counter
     'stat',          -- Absorb-* spell stat name (was raw.stat before)
+    'shot',          -- (2026-11-25) 'hit'/'crit'/'miss' for ranged shots on category 3 (actionId 195)
 };
 
 -- Puts classify's 3rd return value onto an export row. UNKNOWN /
@@ -1292,6 +1293,10 @@ function combat_router.handlePacket(packetId, packetData, dlacState)
                 hand = hand, -- 'main'/'sub'/'other'/nil, melee only -- see above
             };
             combat_router.attachRaw(fields, result.outcome, result.raw);
+            -- (2026-11-25) the category-3 ranged shot (actionId 195) is not
+            -- a stock WS or JA, so any name the client resources give for
+            -- that id would be a guess -- leave it unnamed.
+            if fields.shot ~= nil then fields.actionName = nil; end
             if fields.statusId ~= nil then
                 local okS, sName = pcall(action_names.statusName, fields.statusId);
                 if okS then fields.statusName = sName; end
