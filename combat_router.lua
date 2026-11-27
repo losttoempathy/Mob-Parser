@@ -231,7 +231,8 @@ end
 -- table (read during this project's earlier packet-ground-truth
 -- research): actor-is-tracked-player-or-their-pet => offense;
 -- actor-is-a-monster AND target-is-tracked-player-or-their-pet =>
--- defense; actor targeting itself => a mob buff, not combat (excluded);
+-- defense; a non-tracked actor targeting itself => a mob buff, not
+-- combat (excluded; tracked actors on themselves are kept, 2026-11-26);
 -- otherwise not tracked.
 --
 -- Deliberately simpler than Metrics' own version: this project has no
@@ -249,8 +250,13 @@ end
 ---@return string|nil  'offense' | 'defense' | nil (not tracked)
 function combat_router.determineSide(actorIsTrackedPlayerOrPet, actorIsMonster,
                                        targetIsTrackedPlayerOrPet, actorEqualsTarget)
-    if actorEqualsTarget then
-        return nil;  -- self-target (mob buffing itself, etc) -- not combat
+    -- (2026-11-26) Only a MOB acting on itself is skipped now. You / your
+    -- party / pets acting on themselves (Berserk, Hasso, Third Eye,
+    -- Meditate, Restoring Breath, self-Cure, Starlight, the caster's own
+    -- entry in Warcry / Protectra ...) used to be dropped here too -- 2,903
+    -- such uses in the 11-25/11-26 chat logs, 0 in the database.
+    if actorEqualsTarget and not actorIsTrackedPlayerOrPet then
+        return nil;  -- mob buffing itself, etc. -- not combat
     end
     if actorIsTrackedPlayerOrPet then
         return 'offense';
@@ -1083,6 +1089,16 @@ function combat_router.handlePacket(packetId, packetData, dlacState)
 
     for _, target in ipairs(action.targets) do
         local targetIsTrackedPlayerOrPet = combat_router.ashita.isTrackedPlayerOrPet(target.id);
+        -- (2026-11-26, Brad: "record attacks on party members as well")
+        -- targetIsYou = you or your pet (the only rows that get YOUR gear);
+        -- a party member or party pet as the target now also counts for
+        -- the defense side. Snapshot lookup only (no entity scan), and only
+        -- when the actor isn't you/party (the offense case doesn't need it).
+        local targetIsYou = targetIsTrackedPlayerOrPet;
+        if not targetIsTrackedPlayerOrPet and not actorOffense
+            and combat_router.ashita.getPartyMemberInfo(target.id) ~= nil then
+            targetIsTrackedPlayerOrPet = true;
+        end
         local actorEqualsTarget = (action.actor_id == target.id);
 
         -- PERF (2026-10-30) EARLY-OUT: determineSide can only return
@@ -1114,19 +1130,21 @@ function combat_router.handlePacket(packetId, packetData, dlacState)
         local okTN, targetName = pcall(combat_router.ashita.entityName, target.id);
         if not okTN then targetName = nil; end
 
-        if not wornFetched then
+        -- (2026-11-26) gear is per target now: a mob hitting a party member
+        -- must not carry YOUR gear. Read once, the first time it's needed.
+        local needGear = actorIsTrackedPlayerOrPet or (side == 'defense' and targetIsYou);
+        if needGear and not wornFetched then
             wornFetched = true;
-            if actorIsTrackedPlayerOrPet or side == 'defense' then
-                worn, gearStatus = currentGearWorn(dlacState);
-            end
+            worn, gearStatus = currentGearWorn(dlacState);
         end
+        local rowWorn = needGear and worn or nil;
 
         -- debug_log.lua: still-active testing diagnostic. PERF
         -- (2026-10-30): the 16-slot gear signature string is only built
         -- while the debug log is actually on.
         if not gearTagBuilt and debug_log.isEnabled() then
             gearTagBuilt = true;
-            gearTag = buildGearTag(worn, gearStatus);
+            gearTag = buildGearTag(rowWorn, gearStatus);
         end
 
         -- type resolution (2026-07-29, gap 1 fix): melee (category 1)
@@ -1263,6 +1281,22 @@ function combat_router.handlePacket(packetId, packetData, dlacState)
                 rowType = 'job_ability';
             end
 
+            -- (2026-11-26) AscensionXI SAM: Third Eye in Seigan counters every
+            -- parried attack, all landing together as one "Tachi: Fudo" slash
+            -- when the window ends -- "isn't a weapon skill and opens no
+            -- skillchain" (ascensionffxi.com/wiki/Samurai). Arrives as
+            -- category 3, actionId 143 (no stock ability 143 in the client),
+            -- with plain melee messages, 1-2 hits = parried swings. Logged
+            -- right after "<SAM> anticipates the attack" every time (7 rows,
+            -- Jpmidnight, 11-26). Typed as a damaging JA, not a WS use.
+            local fudoOutcome = nil;
+            if action.category == combat_router.CATEGORY.WEAPONSKILL and actionId == 143 then
+                local o = result.outcome;
+                if o == 'HIT' or o == 'CRIT' then fudoOutcome = 'JA_DAMAGE';
+                elseif o == 'MISS' then fudoOutcome = 'JA_MISS'; end
+                if fudoOutcome ~= nil then rowType = 'job_ability'; end
+            end
+
             -- actionName (2026-10-29): English name for actionId, via the
             -- resprobe-confirmed lookups in action_names.lua. nil (absent
             -- from the export) for melee/ranged and not-yet-probed
@@ -1287,7 +1321,7 @@ function combat_router.handlePacket(packetId, packetData, dlacState)
                 actionName = actionName,
                 outcome = result.outcome,
                 damage = result.damage,
-                worn = worn,
+                worn = rowWorn,
                 hitIndex = result.hitIndex,
                 hitCount = result.hitCount,
                 hand = hand, -- 'main'/'sub'/'other'/nil, melee only -- see above
@@ -1297,6 +1331,12 @@ function combat_router.handlePacket(packetId, packetData, dlacState)
             -- a stock WS or JA, so any name the client resources give for
             -- that id would be a guess -- leave it unnamed.
             if fields.shot ~= nil then fields.actionName = nil; end
+            if fudoOutcome ~= nil then -- (2026-11-26) see above
+                fields.counter = 'third_eye';
+                if result.outcome == 'CRIT' then fields.crit = true; end
+                fields.outcome = fudoOutcome;
+                fields.actionName = 'Tachi: Fudo';
+            end
             if fields.statusId ~= nil then
                 local okS, sName = pcall(action_names.statusName, fields.statusId);
                 if okS then fields.statusName = sName; end
@@ -1385,7 +1425,7 @@ function combat_router.handlePacket(packetId, packetData, dlacState)
                 aeFields.actionName = actionName; -- the action the proc rode on
                 aeFields.outcome = result.addEffectOutcome;
                 aeFields.damage = result.addEffectDamage;
-                aeFields.worn = worn;
+                aeFields.worn = rowWorn;
                 aeFields.hitIndex = result.hitIndex;
                 aeFields.hitCount = result.hitCount;
                 combat_router.attachRaw(aeFields, result.addEffectOutcome, result.addEffectRaw);

@@ -7,6 +7,7 @@ event with your worn gear (client memory, dlac as fallback), and keeps:
   - the running session (export_log.lua), shown in the GUI
   - the all-time database, db\events.jsonl (alltime_db.lua)
   - a party save of each cleared session, db\saves\ (party_saves.lua)
+  - XP / Limit Points per kill (0x02D), session + db\xp.jsonl (xp_log.lua)
 Sends nothing to the server and never blocks or edits a packet.
 
 Commands: /mobparser help.
@@ -14,7 +15,7 @@ Commands: /mobparser help.
 
 addon.name    = 'mobparser';
 addon.author  = 'mobparser project';
-addon.version = '1.0';
+addon.version = '1.1';
 addon.desc    = 'Read-only combat capture, all-time database and party saves, with an in-game GUI.';
 
 -- Redundant with Ashita's own search path; kept as cheap insurance.
@@ -59,6 +60,15 @@ if not psOk then
     party_saves = nil;
 end
 
+-- XP per kill (2026-11-26): packet 0x02D, kept in its own db\xp.jsonl.
+-- pcall'd like the database -- never stops capture.
+local xpOk, xp_log = pcall(require, 'xp_log');
+if not xpOk then
+    print(chat.header('mobparser') .. chat.message(
+        'XP module failed to load (non-fatal): ' .. tostring(xp_log)));
+    xp_log = nil;
+end
+
 -- Snapshot the running session into a party save, then wipe it. Every
 -- path that clears the session goes through here. Returns the save's
 -- meta (nil if the session was empty or saves are unavailable).
@@ -74,6 +84,7 @@ local function saveAndWipe(reason)
         else print(chat.header('mobparser') .. chat.message('party save failed (non-fatal): ' .. tostring(res))); end
     end
     export_log.wipe();
+    if xp_log ~= nil then pcall(xp_log.wipeSession); end -- (2026-11-26) XP session follows
     return meta;
 end
 -- (The /check packet probe was removed 2026-10-29: mobparser sends the
@@ -177,6 +188,17 @@ ashita.events.register('load', 'mobparser_load', function()
         end
     end
 
+    -- XP per kill (2026-11-26): db\xp.jsonl; mob names come from the same
+    -- client-memory lookup the combat rows use.
+    if xp_log ~= nil then
+        local okXp, xpErr = pcall(xp_log.init, (addon.path or '.\\') .. 'db\\',
+            combat_router.ashita.entityName);
+        if not okXp then
+            print(chat.header('mobparser') .. chat.message(
+                'XP log init failed (non-fatal): ' .. tostring(xpErr)));
+        end
+    end
+
     -- (2026-10-30) One short line instead of the long path dump. The
     -- paths are still available via `/mobparser debug on` and
     -- `/mobparser status`.
@@ -208,6 +230,12 @@ ashita.events.register('packet_in', 'mobparser_packet_in', function(e)
     if not ok then
         -- (2026-10-30) throttled -- see reportError
         reportError('packet handler error (note what triggered it): ', err);
+    end
+
+    -- (2026-11-26) XP per kill: only looks at 0x02D, returns at once otherwise.
+    if xp_log ~= nil and e.id == 0x02D then
+        local okX, errX = pcall(xp_log.handlePacket, e.id, e.data);
+        if not okX then reportError('XP handler error: ', errX); end
     end
 
     -- Clear on zone (2026-10-30, user setting, on by default): 0x00A is
@@ -312,6 +340,14 @@ ashita.events.register('command', 'mobparser_command', function(e)
                 tostring(st.dir),
                 st.lastError and ('. Last error: ' .. st.lastError) or '',
                 export_log.persistError() and ('. Record error: ' .. export_log.persistError()) or '')));
+        end
+        if xp_log ~= nil then -- (2026-11-26)
+            local xs = xp_log.status();
+            print(chat.header('mobparser') .. chat.message(string.format(
+                'XP log: %d kill(s) this session, %s all time, %d pending write(s)%s. File: %s%s',
+                xs.session, xs.loaded and tostring(xs.loaded) or 'not loaded', xs.pending,
+                (xs.badLines > 0) and string.format(', %d bad line(s) skipped', xs.badLines) or '',
+                tostring(xs.path), xs.lastError and ('. Last error: ' .. xs.lastError) or '')));
         end
         if party_saves ~= nil then
             local ps = party_saves.status();
@@ -472,6 +508,10 @@ ashita.events.register('d3d_present', 'mobparser_present', function()
                 tostring(lj and lj.message or 'finished')));
         end
     end
+    if xp_log ~= nil then -- (2026-11-26) flush db\xp.jsonl / sliced All time load
+        local okX, errX = pcall(xp_log.tick);
+        if not okX then reportError('XP log error: ', errX); end
+    end
     -- (2026-10-31) party saves: writes queued saves / loads a picked one,
     -- a slice per frame.
     if party_saves ~= nil then
@@ -510,6 +550,7 @@ ashita.events.register('unload', 'mobparser_unload', function()
     -- events.jsonl is in place before the last flush appends to it.
     if alltime_db ~= nil and alltime_db.finishJob ~= nil then pcall(alltime_db.finishJob); end
     if alltime_db ~= nil then pcall(alltime_db.flush); end
+    if xp_log ~= nil then pcall(xp_log.flush, true); end -- (2026-11-26)
     -- (2026-10-31) the session is discarded on unload too: save it, and
     -- write everything still queued now. (2026-11-07) unless auto-save is off.
     if party_saves ~= nil then

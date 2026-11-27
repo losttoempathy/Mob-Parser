@@ -1,6 +1,6 @@
 # mobparser
 
-**Version 1.0**
+**Version 1.1**
 
 A combat parser for **Final Fantasy XI** on **Ashita v4**, built for the AscensionXI private server.
 
@@ -44,8 +44,10 @@ A small, see-through window that lists the current session only: job, name, DPS 
 ### Main table
 One row per party member: damage, DPS, accuracy, crits, weaponskills, magic, job abilities and more.
 
+Job abilities and spells you, your party or pets use on yourselves (Berserk, Hasso, Third Eye, Meditate, self-cures and so on) are counted too.
+
 - **Pets count toward their owner.** An avatar's, wyvern's or automaton's damage goes on the owner's row, like a spell. Pet swings don't change the owner's own accuracy or hit counts.
-- **Enemy rows** (damage mobs did to you) are off by default. Turn them on in **Settings**.
+- **Enemy rows** (what mobs did to your party: swings, TP moves and spells on any party member or party pet) are off by default. Turn them on in **Settings**.
 
 ### Session, All time and Party saves
 Use the selector at the top of the window:
@@ -64,7 +66,7 @@ Click **Iso** on any row to see that player's full breakdown:
 - **Physical**: melee swings, with one line per weaponskill
 - **Per enemy**: totals against each mob, including pet damage
 - **Magic**, **Job abilities**, **Additional effects** and **Skillchains**
-- **TP moves** and **Damage taken**
+- **TP moves** and **Damage taken** (for any party member, not only you)
 - **Pets**: one line per pet, or tick **By summon** to break it out by pet (Ifrit, Garuda and so on), each with its blood pacts and TP moves. When a pet move matches one of the owner's job abilities (a blood pact, say), the Job abilities table also shows its **Pet dmg**, **Pet avg** and **Pet high**.
 
 **Filters** in Iso (stack them together):
@@ -73,6 +75,14 @@ Click **Iso** on any row to see that player's full breakdown:
 - **Reset filters** clears them all
 
 Click **< Full list** to go back.
+
+### XP
+Click **XP** next to Group by to see experience and Limit Points per kill instead of the damage table. It follows the Session / All time selector (party saves don't hold XP).
+
+- Top line: kills, XP and XP per kill, LP and LP per kill, best chain, and XP/hr (Session only, from your first kill).
+- One section per job (with the level range), and a table per mob: kills, XP, XP/kill, LP, LP/kill and best chain.
+- Only your own XP is counted. One XP message is one kill.
+- Click **Player** or **Event type** to go back to the damage table.
 
 ### Buttons
 | Button | What it does |
@@ -85,7 +95,7 @@ Click **< Full list** to go back.
 ### Settings
 - How many player rows to show (1–18)
 - Show the job column
-- Show enemies (damage mobs did to you)
+- Show enemies (what mobs did to your party)
 - Open the full window when mobparser loads (off by default)
 - Show the mini DPS window (on by default)
 - **Switch to mini window**: closes the full window and opens the mini (`/mobparser gui` brings the full window back)
@@ -109,7 +119,7 @@ Settings are saved in `Ashita\config\addons\mobparser\settings.lua`.
 | `/mobparser report [say\|party\|linkshell]` | Post the damage table to chat. With no channel it uses the one set in Settings. |
 | `/mobparser export` | Write a timestamped JSON snapshot. The session is kept. |
 | `/mobparser wipe` | Clear the session. It's kept as a party save, and the all-time database isn't touched. |
-| `/mobparser status` | Session size, database and party-save status |
+| `/mobparser status` | Session size, database, XP log and party-save status |
 | `/mobparser debug [on\|off]` | Turn the debug log on or off until the next reload |
 | `/mobparser reclassify` | Re-check the all-time database with the current rules, so events saved as unknown by an older version get their proper type. Runs in the background and says when it's done. Keeps the old file as a backup. |
 | `/mobparser help` | List the commands and show the current window key |
@@ -138,13 +148,14 @@ Everything stays in the addon folder on your PC:
 |---|---|
 | `db\events.jsonl` | All-time database of every combat event |
 | `db\gear.jsonl` | The gear you had on, matched to those events |
+| `db\xp.jsonl` | Every XP / Limit Points gain: amount, chain, mob, job and level, zone |
 | `db\saves\` | Party saves, one file per cleared session |
 | `mobparser_snapshot_*.json` | Files written by **Save export** or `/mobparser export` |
 | `debug_log.txt` | Only written while `/mobparser debug on` is set |
 | `db\events.jsonl.pre-reclassify-*.bak` | Backup left by `/mobparser reclassify`. Delete it once you're happy with the result. |
 
 - **To reset everything:** unload the addon, then delete the `db` folder.
-- **To remove party saves or old events:** use **Manage data** in the window.
+- **To remove party saves or old events:** use **Manage data** in the window. (It doesn't touch `db\xp.jsonl`; delete that file to reset XP history.)
 - **To update mobparser:** replace the `.lua` files and leave `db\` alone. Your history carries over. After updating, run `/mobparser reclassify` once so older events pick up the new rules.
 
 ---

@@ -96,6 +96,9 @@ local mobparser_gui = {};
 -- locals, so one more `local` here stops the whole file loading. New
 -- top-level helpers must go in an existing table, not a new local.
 mobparser_gui._mini = { lib = require('mobparser_mini') };
+-- (2026-11-26) XP view (xp_view.lua). A field, not a local: this file is at
+-- Lua's 200-locals limit. A table if it loaded, else the error string.
+mobparser_gui._xp = select(2, pcall(require, 'xp_view'));
 
 -- ===========================================================================
 -- Stat definitions (mirrors classify.lua's real OUTCOME/COUNTS_AS_HIT
@@ -216,6 +219,7 @@ local state = {
     wf         = {},          -- isolation weapon filter (see computeIsolation)
     mf         = nil,         -- isolation monster filter (see computeIsolation)
     jf         = nil,         -- isolation job filter: nil = all jobs, else 'WAR' etc.
+    xpView     = false,       -- (2026-11-26) XP view instead of the damage table
 };
 
 -- ===========================================================================
@@ -2008,7 +2012,7 @@ local function drawHeaderRow(columns)
 end
 
 local function drawGroupButton(label, value)
-    local active = (state.groupBy == value);
+    local active = (state.groupBy == value) and not state.xpView; -- (2026-11-26)
     local pushed = 0;
     if active and ImGuiCol_Button ~= nil then
         ensureColorsLoaded();
@@ -2016,6 +2020,7 @@ local function drawGroupButton(label, value)
         pushed = 1;
     end
     if imgui.Button(label .. '###grp_' .. value) then
+        state.xpView = false; -- (2026-11-26) leave the XP view
         if state.groupBy ~= value then
             state.groupBy = value;
             if state.sortKey == 'name' then state.sortAsc = true; end
@@ -3187,6 +3192,29 @@ local function drawMainBody()
     drawGroupButton('Player', 'actorName');
     imgui.SameLine();
     drawGroupButton('Event type', 'type');
+
+    -- (2026-11-26) XP view: XP / Limit Points per kill, job > mob, for the
+    -- source picked above (xp_view.lua). Highlighted like a Group by button.
+    imgui.SameLine();
+    do
+        local pushed = 0;
+        if state.xpView and ImGuiCol_Button ~= nil then
+            ensureColorsLoaded();
+            imgui.PushStyleColor(ImGuiCol_Button, colors.buttonOn);
+            pushed = 1;
+        end
+        if imgui.Button('XP###mobparser_xpview') then state.xpView = not state.xpView; end
+        if pushed > 0 then imgui.PopStyleColor(pushed); end
+    end
+    if state.xpView then
+        imgui.Separator();
+        if type(mobparser_gui._xp) == 'table' then
+            mobparser_gui._xp.draw(state.source);
+        else
+            imgui.TextDisabled('XP view failed to load: ' .. tostring(mobparser_gui._xp));
+        end
+        return;
+    end
 
     local columns = visibleColumns();
     local rows;
