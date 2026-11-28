@@ -1,6 +1,6 @@
 # mobparser
 
-**Version 1.1**
+**Version 1.2**
 
 A combat parser for **Final Fantasy XI** on **Ashita v4**, built for the AscensionXI private server.
 

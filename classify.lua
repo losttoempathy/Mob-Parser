@@ -1777,6 +1777,11 @@ classify.JA_PARAM_FIELD_BY_OUTCOME = {
     [classify.OUTCOME.JA_STATUS_REMOVED] = 'statusId',
     [classify.OUTCOME.JA_DAZE_LANDED]   = 'effectLevel',
     [classify.OUTCOME.JA_NO_MESSAGE]    = 'effectParam',
+    -- 2026-11-27: "<actor> uses <ability>." (msgs 100/119) -- param is the
+    -- status ID granted, not damage. Live data: Third Eye 67, Sneak Attack 65,
+    -- Hasso 353, Seigan 354, Mighty Strikes 44 (= retail buff IDs); AscensionXI
+    -- customs Formless Fists 818 / Resonance 817 were showing as 800+ dmg hits.
+    [classify.OUTCOME.JA_GENERIC_USE]   = 'statusId',
 };
 
 -- Shared dispatch body for both offense and defense -- job abilities
