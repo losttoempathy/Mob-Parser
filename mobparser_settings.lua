@@ -52,6 +52,9 @@ local function defaults()
         -- zone, Clear data, /mobparser wipe, unload (2026-11-07, user
         -- request: on by default, toggle in Settings).
         autoPartySave = true,
+        -- Find box above the Player view (2026-11-30): hides player rows
+        -- whose name doesn't contain this text. '' = show everyone.
+        guiNameFilter = '',
     };
 end
 

@@ -1,6 +1,6 @@
 # mobparser
 
-**Version 1.2**
+**Version 1.3**
 
 A combat parser for **Final Fantasy XI** on **Ashita v4**, built for the AscensionXI private server.
 
@@ -48,6 +48,7 @@ Job abilities and spells you, your party or pets use on yourselves (Berserk, Has
 
 - **Pets count toward their owner.** An avatar's, wyvern's or automaton's damage goes on the owner's row, like a spell. Pet swings don't change the owner's own accuracy or hit counts.
 - **Enemy rows** (what mobs did to your party: swings, TP moves and spells on any party member or party pet) are off by default. Turn them on in **Settings**.
+- **Find box** (Player view): type part of a name to show only matching rows; separate several names with commas (`lift, bob`). It hides rows only -- totals, Report and the mini window still count everyone. Remembered between sessions; **x** clears it.
 
 ### Session, All time and Party saves
 Use the selector at the top of the window:
@@ -121,7 +122,7 @@ Settings are saved in `Ashita\config\addons\mobparser\settings.lua`.
 | `/mobparser wipe` | Clear the session. It's kept as a party save, and the all-time database isn't touched. |
 | `/mobparser status` | Session size, database, XP log and party-save status |
 | `/mobparser debug [on\|off]` | Turn the debug log on or off until the next reload |
-| `/mobparser reclassify` | Re-check the all-time database with the current rules, so events saved as unknown by an older version get their proper type. Runs in the background and says when it's done. Keeps the old file as a backup. |
+| `/mobparser reclassify` | Re-check the all-time database and every party save with the current rules: events saved as unknown by an older version get their proper type, and numbers that were never damage (a buff's status ID, Despoil's item, Harvest's MP, Mug's gil...) stop counting as damage. Runs in the background and says when it's done. Keeps the old files as backups. |
 | `/mobparser help` | List the commands and show the current window key |
 
 ### Window key
@@ -153,6 +154,7 @@ Everything stays in the addon folder on your PC:
 | `mobparser_snapshot_*.json` | Files written by **Save export** or `/mobparser export` |
 | `debug_log.txt` | Only written while `/mobparser debug on` is set |
 | `db\events.jsonl.pre-reclassify-*.bak` | Backup left by `/mobparser reclassify`. Delete it once you're happy with the result. |
+| `db\saves\*.pre-fix-*.bak` | Party-save backups left by `/mobparser reclassify` (only saves it changed). Delete them once you're happy. |
 
 - **To reset everything:** unload the addon, then delete the `db` folder.
 - **To remove party saves or old events:** use **Manage data** in the window. (It doesn't touch `db\xp.jsonl`; delete that file to reset XP history.)

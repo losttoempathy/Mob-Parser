@@ -15,7 +15,7 @@ Commands: /mobparser help.
 
 addon.name    = 'mobparser';
 addon.author  = 'mobparser project';
-addon.version = '1.2';
+addon.version = '1.3';
 addon.desc    = 'Read-only combat capture, all-time database and party saves, with an in-game GUI.';
 
 -- Redundant with Ashita's own search path; kept as cheap insurance.
@@ -142,7 +142,7 @@ end
 local GUI_MAX_CONSECUTIVE_ERRORS = 5;
 local guiErrorStreak = 0;
 local guiSuspended = false;
-local reclassifyRunning = false; -- (2026-11-25) /mobparser reclassify in progress
+local reclassifyRunning = false; -- (2026-11-25) /mobparser reclassify in progress: false | true (events) | 'saves' (2026-11-30)
 
 ashita.events.register('load', 'mobparser_load', function()
     mobparser_settings.load();
@@ -363,8 +363,12 @@ ashita.events.register('command', 'mobparser_command', function(e)
         -- (2026-11-25) Re-run old UNKNOWN rows in db\events.jsonl through the
         -- current classify.lua (see reclassify.lua). Local files only. The
         -- original is kept as events.jsonl.pre-reclassify-<date>.bak.
+        -- (2026-11-30) also zeroes non-damage numbers stored as damage, then
+        -- runs the same fix over every party save (see reclassify.lua).
         local okR, reclassify = pcall(require, 'reclassify');
-        if alltime_db == nil or alltime_db.beginRewrite == nil then
+        if reclassifyRunning then
+            print(chat.header('mobparser') .. chat.message('reclassify is already running.'));
+        elseif alltime_db == nil or alltime_db.beginRewrite == nil then
             print(chat.header('mobparser') .. chat.message('reclassify unavailable -- database module failed to load.'));
         elseif not okR then
             print(chat.header('mobparser') .. chat.message('reclassify unavailable: ' .. tostring(reclassify)));
@@ -484,7 +488,7 @@ ashita.events.register('command', 'mobparser_command', function(e)
     else
         -- Also covers `/mobparser help`.
         print(chat.header('mobparser') .. chat.message(
-            'usage: /mobparser export | wipe | status | gui | mini | report [say|party|linkshell] | debug [on|off] | bind <key> | reclassify'));
+            'usage: /mobparser export | wipe | status | gui | mini | report [say|party|linkshell] | debug [on|off] | bind <key> | reclassify (fix old rows + party saves)'));
         print(chat.header('mobparser') .. chat.message(
             'window key: ' .. ((mobparser_keybind ~= nil and mobparser_keybind.current() ~= nil)
                 and mobparser_keybind.describe(mobparser_keybind.current()) or 'none') ..
@@ -501,11 +505,36 @@ ashita.events.register('d3d_present', 'mobparser_present', function()
         if not okT then
             reportError('database flush error: ', errT); -- throttled (2026-10-30)
         end
-        if reclassifyRunning and alltime_db.jobStatus() == nil then -- (2026-11-25)
+        if reclassifyRunning == true and alltime_db.jobStatus() == nil then -- (2026-11-25)
             reclassifyRunning = false;
             local lj = alltime_db.getLastJob();
             print(chat.header('mobparser') .. chat.message('reclassify: ' ..
                 tostring(lj and lj.message or 'finished')));
+            -- (2026-11-30) then the party saves, a slice per frame
+            if party_saves ~= nil then
+                local okR, rc = pcall(require, 'reclassify');
+                local files = {};
+                for _, m in ipairs(party_saves.list()) do files[#files + 1] = m.file; end
+                if okR and rc.beginSaves ~= nil and #files > 0
+                    and rc.beginSaves(party_saves.status().dir, files) then
+                    reclassifyRunning = 'saves';
+                    print(chat.header('mobparser') .. chat.message(string.format(
+                        'reclassify: now fixing %d party save(s) in the background...', #files)));
+                end
+            end
+        elseif reclassifyRunning == 'saves' then
+            local okR, rc = pcall(require, 'reclassify');
+            local okS, done = false, true;
+            if okR then okS, done = pcall(rc.savesStep, 0.003); end
+            if not okS then
+                reclassifyRunning = false;
+                pcall(rc.abortSaves);
+                reportError('reclassify (party saves) error: ', done);
+            elseif done then
+                reclassifyRunning = false;
+                print(chat.header('mobparser') .. chat.message('reclassify: ' ..
+                    rc.savesSummary(rc.savesResult)));
+            end
         end
     end
     if xp_log ~= nil then -- (2026-11-26) flush db\xp.jsonl / sliced All time load
@@ -550,6 +579,10 @@ ashita.events.register('unload', 'mobparser_unload', function()
     -- events.jsonl is in place before the last flush appends to it.
     if alltime_db ~= nil and alltime_db.finishJob ~= nil then pcall(alltime_db.finishJob); end
     if alltime_db ~= nil then pcall(alltime_db.flush); end
+    if reclassifyRunning == 'saves' then -- (2026-11-30) leave the file in progress untouched
+        local okR, rc = pcall(require, 'reclassify');
+        if okR then pcall(rc.abortSaves); end
+    end
     if xp_log ~= nil then pcall(xp_log.flush, true); end -- (2026-11-26)
     -- (2026-10-31) the session is discarded on unload too: save it, and
     -- write everything still queued now. (2026-11-07) unless auto-save is off.

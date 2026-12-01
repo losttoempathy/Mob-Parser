@@ -1347,6 +1347,8 @@ local function classifyWeaponskill(result, genericFn)
         -- 2026-10-29: status param is a status ID, not damage
         return wsOutcome, 0, { statusId = result.param };
     elseif wsOutcome ~= nil then
+        local wField = classify.WS_PARAM_FIELD_BY_OUTCOME[wsOutcome]; -- 2026-11-30
+        if wField ~= nil then return wsOutcome, 0, { [wField] = result.param }; end
         return wsOutcome, result.param or 0;
     end
     -- 2026-10-29: message 0 is deliberately NOT allowed through the JA
@@ -1585,7 +1587,15 @@ function classify.addEffect(result)
         elseif addEffectOutcome == classify.OUTCOME.ADD_EFFECT_TREASURE_HUNTER then
             raw.thLevel = addDamage;
             return addEffectOutcome, 0, raw;
-        elseif addEffectOutcome == classify.OUTCOME.ADD_EFFECT_MP_DRAIN then
+        elseif addEffectOutcome == classify.OUTCOME.ADD_EFFECT_MP_DRAIN
+            -- 2026-11-30 audit: MP / TP / buff / dispel / warp procs -- the
+            -- param is not HP damage either.
+            or addEffectOutcome == classify.OUTCOME.ADD_EFFECT_MP_HEAL
+            or addEffectOutcome == classify.OUTCOME.ADD_EFFECT_TP_DRAIN
+            or addEffectOutcome == classify.OUTCOME.ADD_EFFECT_SELFBUFF
+            or addEffectOutcome == classify.OUTCOME.ADD_EFFECT_DISPEL
+            or addEffectOutcome == classify.OUTCOME.ADD_EFFECT_WARP
+            or addEffectOutcome == classify.OUTCOME.ADD_EFFECT_STATUS_SPIKES then
             raw.effectParam = addDamage; -- MP, not HP damage (2026-11-25)
             return addEffectOutcome, 0, raw;
         end
@@ -1782,6 +1792,89 @@ classify.JA_PARAM_FIELD_BY_OUTCOME = {
     -- Hasso 353, Seigan 354, Mighty Strikes 44 (= retail buff IDs); AscensionXI
     -- customs Formless Fists 818 / Resonance 817 were showing as 800+ dmg hits.
     [classify.OUTCOME.JA_GENERIC_USE]   = 'statusId',
+    -- 2026-11-30: msg 285 "<target>'s attack is enhanced" (Warcry) -- param is
+    -- the status ID (68 = Warcry, every row in events.jsonl since 11-27), one
+    -- row per party member hit; was counting 68 dmg each.
+    [classify.OUTCOME.JA_ATK_ENHANCED]  = 'statusId',
+    -- 2026-11-30 audit ("look through it all"): every other JA outcome whose
+    -- message reports something other than HP damage. Seen in events.jsonl
+    -- with param-as-damage: Despoil (item IDs 820-5196, ~100k fake dmg),
+    -- Mug (gil 13-17), Harvest msg 451 (MP 69-135), JA_MISS (Steps 1,
+    -- Jump 28, High Jump 125/185). The rest had no rows yet but their
+    -- message text names a non-damage number (TP, roll value, item, ...).
+    -- Lifted field names are the ones combat_router.LIFTED_FIELDS keeps.
+    [classify.OUTCOME.JA_MISS]              = 'effectParam',
+    [classify.OUTCOME.JA_NO_EFFECT]         = 'effectParam',
+    [classify.OUTCOME.JA_MUG_SUCCESS]       = 'effectParam', -- gil
+    [classify.OUTCOME.JA_MUG_FAIL]          = 'effectParam',
+    [classify.OUTCOME.JA_CHARM_SUCCESS]     = 'effectParam',
+    [classify.OUTCOME.JA_CHARM_FAIL]        = 'effectParam',
+    [classify.OUTCOME.JA_CHARM_CANNOT]         = 'effectParam',
+    [classify.OUTCOME.JA_CHARM_VERY_DIFFICULT] = 'effectParam',
+    [classify.OUTCOME.JA_CHARM_DIFFICULT]      = 'effectParam',
+    [classify.OUTCOME.JA_CHARM_MIGHT_BE_ABLE]  = 'effectParam',
+    [classify.OUTCOME.JA_CHARM_SHOULD_BE_ABLE] = 'effectParam',
+    [classify.OUTCOME.JA_FIND_ITEM]         = 'itemId',
+    [classify.OUTCOME.JA_FIND_NOTHING]      = 'effectParam',
+    [classify.OUTCOME.JA_SELF_BUFF_ONLY]    = 'effectParam',
+    [classify.OUTCOME.JA_PET_POWER_UP]      = 'effectParam',
+    [classify.OUTCOME.JA_TP_INCREASE]       = 'effectParam', -- TP
+    [classify.OUTCOME.JA_MAGIC_STEAL]       = 'effectParam',
+    [classify.OUTCOME.JA_MAGIC_TP_REDUCE]   = 'effectParam', -- TP
+    [classify.OUTCOME.JA_RECOVERS_MP]       = 'effectParam', -- MP (Harvest)
+    [classify.OUTCOME.JA_WILD_FLOURISH_TP]  = 'effectParam', -- TP
+    [classify.OUTCOME.JA_STEAL_EFFECT]      = 'effectParam',
+    [classify.OUTCOME.JA_MAGIC_ABSORB_TP]   = 'effectParam', -- TP
+    [classify.OUTCOME.JA_TH_EFFECTIVENESS]  = 'thLevel',
+    [classify.OUTCOME.JA_ENMITY_DECREASE]   = 'effectParam',
+    [classify.OUTCOME.JA_ROLL_MAIN]         = 'effectParam', -- roll value
+    [classify.OUTCOME.JA_ROLL_SUB]          = 'effectParam',
+    [classify.OUTCOME.JA_ROLL_MAIN_FAIL]    = 'effectParam',
+    [classify.OUTCOME.JA_ROLL_SUB_FAIL]     = 'effectParam',
+    [classify.OUTCOME.JA_DOUBLEUP]          = 'effectParam',
+    [classify.OUTCOME.JA_DOUBLEUP_FAIL]     = 'effectParam',
+    [classify.OUTCOME.JA_DOUBLEUP_BUST]     = 'effectParam',
+    [classify.OUTCOME.JA_DOUBLEUP_BUST_SUB] = 'effectParam',
+    [classify.OUTCOME.JA_DESPOIL_ATT_DOWN]  = 'itemId',
+    [classify.OUTCOME.JA_DESPOIL_DEF_DOWN]  = 'itemId',
+    [classify.OUTCOME.JA_DESPOIL_MATT_DOWN] = 'itemId',
+    [classify.OUTCOME.JA_DESPOIL_MDEF_DOWN] = 'itemId',
+    [classify.OUTCOME.JA_DESPOIL_EVA_DOWN]  = 'itemId',
+    [classify.OUTCOME.JA_DESPOIL_ACC_DOWN]  = 'itemId',
+    [classify.OUTCOME.JA_DESPOIL_SLOW]      = 'itemId',
+    [classify.OUTCOME.JA_LUOPAN_HP_RATE_DOWN] = 'effectParam',
+    [classify.OUTCOME.JA_LUOPAN_HP_RATE_UP]   = 'effectParam',
+    [classify.OUTCOME.JA_SWORDPLAY_GAIN]      = 'effectParam',
+    [classify.OUTCOME.JA_VALLATION_GAIN]      = 'effectParam',
+    [classify.OUTCOME.JA_VALIANCE_GAIN_PARTY] = 'effectParam',
+    [classify.OUTCOME.JA_LIEMENT_GAIN]        = 'effectParam',
+    [classify.OUTCOME.JA_PFLUG_GAIN]          = 'effectParam',
+    [classify.OUTCOME.JA_GAMBIT_GAIN]         = 'effectParam',
+};
+classify.MAGIC_PARAM_FIELD_BY_OUTCOME = {
+    -- 2026-11-30 audit: magic outcomes whose param is not HP damage.
+    -- Seen: Aspir MP 4-25, Raise 1 (generic cast), Absorb-MND 141.
+    [classify.OUTCOME.MAGIC_DRAIN_MP]            = 'effectParam', -- MP
+    [classify.OUTCOME.MAGIC_BURST_DRAIN_MP]      = 'effectParam', -- MP
+    [classify.OUTCOME.MAGIC_NO_EFFECT]           = 'effectParam',
+    [classify.OUTCOME.MAGIC_RESIST]              = 'effectParam',
+    [classify.OUTCOME.MAGIC_EFFECT_FAIL]         = 'effectParam',
+    [classify.OUTCOME.MAGIC_EVADES]              = 'effectParam',
+    [classify.OUTCOME.MAGIC_FALLS_TO_GROUND]     = 'effectParam',
+    [classify.OUTCOME.MAGIC_GENERIC_CAST]        = 'effectParam',
+    [classify.OUTCOME.MAGIC_REMOVE_EFFECT_COUNT] = 'effectParam',
+    [classify.OUTCOME.MAGIC_ABSORB_AILMENT]      = 'effectParam',
+};
+classify.WS_PARAM_FIELD_BY_OUTCOME = {
+    -- 2026-11-30 audit: WS outcomes whose param is not HP damage
+    -- (seen: Energy Steal MP 20).
+    [classify.OUTCOME.WS_NO_EFFECT]           = 'effectParam',
+    [classify.OUTCOME.WS_DRAIN_MP]            = 'effectParam', -- MP
+    [classify.OUTCOME.WS_DRAIN_TP]            = 'effectParam', -- TP
+    [classify.OUTCOME.WS_DRAIN_STAT]          = 'effectParam',
+    [classify.OUTCOME.WS_ABILITIES_RECHARGED] = 'effectParam',
+    [classify.OUTCOME.WS_TP_REDUCED]          = 'effectParam', -- TP
+    [classify.OUTCOME.WS_PET_POWER_UP]        = 'effectParam',
 };
 
 -- Shared dispatch body for both offense and defense -- job abilities
@@ -2080,7 +2173,8 @@ local function classifyMagic(result)
 
     local statName = MAGIC_ABSORB_STAT_BY_MSG[msg];
     if statName ~= nil then
-        return classify.OUTCOME.MAGIC_ABSORB_STAT, result.param or 0, { stat = statName };
+        -- 2026-11-30: amount absorbed, not HP damage
+        return classify.OUTCOME.MAGIC_ABSORB_STAT, 0, { stat = statName, effectParam = result.param };
     end
 
     local outcome = MAGIC_OUTCOME_BY_MSG[msg];
@@ -2104,6 +2198,8 @@ local function classifyMagic(result)
         return outcome, 0, { statusId = result.param };
     end
     if MAGIC_ZERO_DAMAGE[outcome] then return outcome, 0; end
+    local mField = classify.MAGIC_PARAM_FIELD_BY_OUTCOME[outcome]; -- 2026-11-30
+    if mField ~= nil then return outcome, 0, { [mField] = result.param }; end
     return outcome, result.param or 0;
 end
 

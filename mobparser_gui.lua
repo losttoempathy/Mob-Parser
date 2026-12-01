@@ -96,6 +96,61 @@ local mobparser_gui = {};
 -- locals, so one more `local` here stops the whole file loading. New
 -- top-level helpers must go in an existing table, not a new local.
 mobparser_gui._mini = { lib = require('mobparser_mini') };
+-- (2026-11-30) Name filter for the Player view (search box). A field, not a
+-- local, for the same 200-locals reason. Text lives in
+-- settings.data.guiNameFilter (remembered). Case-insensitive "contains";
+-- commas give several names ("lift, bob"). Hides rows only -- totals,
+-- % of dmg, Report and the mini window still use every player.
+mobparser_gui._nf = { key = nil, terms = {}, buf = nil };
+function mobparser_gui._nf.getTerms()
+    local nf = mobparser_gui._nf;
+    local s = settings.data.guiNameFilter;
+    if type(s) ~= 'string' then s = ''; end
+    if nf.key ~= s then
+        local t = {};
+        for part in s:gmatch('[^,]+') do
+            part = part:gsub('^%s+', ''):gsub('%s+$', ''):lower();
+            if part ~= '' then t[#t + 1] = part; end
+        end
+        nf.key, nf.terms = s, t;
+    end
+    return nf.terms, nf.key;
+end
+function mobparser_gui._nf.match(name, terms)
+    if #terms == 0 then return true; end
+    local n = string.lower(tostring(name));
+    for i = 1, #terms do
+        if string.find(n, terms[i], 1, true) then return true; end
+    end
+    return false;
+end
+function mobparser_gui._nf.set(s)
+    if settings.data.guiNameFilter ~= s then
+        settings.data.guiNameFilter = s;
+        pcall(settings.save);
+    end
+end
+-- UNVERIFIED in game: first imgui.InputText in this project. Assumed Ashita
+-- v4 shape InputText(label, { text }, maxLen) -> changed, edited in place.
+-- pcall'd by the caller; an error shows in the window instead of the table.
+function mobparser_gui._nf.draw()
+    local nf = mobparser_gui._nf;
+    local _, cur = nf.getTerms();
+    if nf.buf == nil then nf.buf = { cur }; end -- first draw: saved text
+    imgui.Text('Find:');
+    imgui.SameLine();
+    imgui.PushItemWidth(160);
+    local changed = imgui.InputText('##mobparser_namefilter', nf.buf, 64);
+    imgui.PopItemWidth();
+    if changed and type(nf.buf[1]) == 'string' then nf.set(nf.buf[1]); end
+    if cur ~= '' then
+        imgui.SameLine();
+        if imgui.Button('x##mobparser_namefilter_clear') then
+            nf.set('');
+            nf.buf = { '' };
+        end
+    end
+end
 -- (2026-11-26) XP view (xp_view.lua). A field, not a local: this file is at
 -- Lua's 200-locals limit. A table if it loaded, else the error string.
 mobparser_gui._xp = select(2, pcall(require, 'xp_view'));
@@ -3216,6 +3271,14 @@ local function drawMainBody()
         return;
     end
 
+    -- (2026-11-30) name search box, Player view only (session, all time, saves)
+    local nfTerms, nfKey = {}, '';
+    if state.groupBy == 'actorName' then
+        local nfOk, nfErr = pcall(mobparser_gui._nf.draw);
+        if not nfOk then imgui.TextDisabled('find box error: ' .. tostring(nfErr)); end
+        nfTerms, nfKey = mobparser_gui._nf.getTerms();
+    end
+
     local columns = visibleColumns();
     local rows;
     do
@@ -3228,26 +3291,41 @@ local function drawMainBody()
         local dc = mainDisplayCache;
         if dc == nil or dc.buildId ~= buildId or dc.groupBy ~= state.groupBy
             or dc.sortKey ~= state.sortKey or dc.sortAsc ~= state.sortAsc
-            or dc.limit ~= limit or dc.showEnemies ~= showEnemies then
+            or dc.limit ~= limit or dc.showEnemies ~= showEnemies
+            or dc.nfKey ~= nfKey then
             local sorted = {};
             for i = 1, #list do sorted[i] = list[i]; end -- never reorder the cached list
             applySort(sorted);
             dc = { buildId = buildId, groupBy = state.groupBy, sortKey = state.sortKey,
-                   sortAsc = state.sortAsc, limit = limit, showEnemies = showEnemies };
+                   sortAsc = state.sortAsc, limit = limit, showEnemies = showEnemies,
+                   nfKey = nfKey };
             -- 2026-10-29: in Player mode, mob rows (damage the mobs did to you)
             -- no longer compete with players for the row limit: players first
             -- (top N), then mobs (top N), each in the current sort order.
             if state.groupBy == 'actorName' then
                 local players, mobs = {}, {};
+                local allPlayers = 0;
                 for _, r in ipairs(sorted) do
-                    if r.isMob then table.insert(mobs, r); else table.insert(players, r); end
+                    if not r.isMob then allPlayers = allPlayers + 1; end
+                    -- (2026-11-30) name filter runs before the top-N cut, so a
+                    -- match outside the top N still shows
+                    if mobparser_gui._nf.match(r.name, nfTerms) then
+                        if r.isMob then table.insert(mobs, r); else table.insert(players, r); end
+                    end
                 end
                 -- Enemy rows hidden unless enabled in Settings (default off).
                 if not showEnemies then mobs = {}; end
                 local kept = {};
                 for i = 1, math.min(#players, limit) do table.insert(kept, players[i]); end
                 for i = 1, math.min(#mobs, limit) do table.insert(kept, mobs[i]); end
-                if #players > limit or #mobs > limit then
+                dc.filtered = #nfTerms > 0;
+                if dc.filtered then
+                    dc.note = string.format('(%d of %d players match)', #players, allPlayers);
+                    if #players > limit then
+                        dc.note = string.format('(top %d of %d matching, %d players total)',
+                            limit, #players, allPlayers);
+                    end
+                elseif #players > limit or #mobs > limit then
                     dc.note = string.format('(top %d of %d players, %d of %d mobs)',
                         math.min(#players, limit), #players, math.min(#mobs, limit), #mobs);
                 end
@@ -3271,6 +3349,10 @@ local function drawMainBody()
     imgui.Separator();
 
     if shown == 0 then
+        if mainDisplayCache ~= nil and mainDisplayCache.filtered then
+            imgui.TextDisabled('No names match the Find box.');
+            return;
+        end
         imgui.TextDisabled('No data yet -- get in a fight, or check /mobparser status.');
         return;
     end
