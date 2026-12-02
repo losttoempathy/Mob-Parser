@@ -178,7 +178,8 @@ local STAT_GROUPS = {
         { key = 'shieldBlock', label = 'Shield block' },
         { key = 'shadows',     label = 'Shadows' },
         { key = 'dodge',       label = 'Perfect dodge' },
-        { key = 'counter',     label = 'Counter' },
+        { key = 'counter',     label = 'Counters' },      -- 2026-12-02: your counter-attacks (Retaliation)
+        { key = 'counterDmg',  label = 'Counter dmg' },
     }},
     { id = 'ws', label = 'Weaponskills', stats = {
         { key = 'wsCount',  label = 'WS used' },
@@ -582,6 +583,33 @@ end
 -- incrementally).
 local function accumulateRow(c, e, groupField)
     local rows, order = c.rows, c.order;
+
+    -- 2026-12-02: a mob swing the player countered (defense COUNTERED,
+    -- spike 33 -- WAR Retaliation on AscensionXI). The counter damage
+    -- rides on the MOB's event, so without this it was never credited to
+    -- anyone. When the Settings toggle is on, it goes to the countering
+    -- player's row: Counters, Counter dmg, Damage (and so DPS). Not a
+    -- hit/miss -- it's no accuracy roll of the player's own swing. The
+    -- mob's own row below is unchanged either way.
+    -- (Same afternoon: Retaliation proper is spike 536 on a normal hit --
+    -- any defense row carrying counterDamage counts, not only COUNTERED.)
+    if c.ctr and groupField == 'actorName' and e.side == 'defense'
+            and type(e.counterDamage) == 'number' and e.targetName ~= nil then
+        local cd = type(e.counterDamage) == 'number' and e.counterDamage or 0;
+        local pjob = lastJobByName[e.targetName];
+        local pkey = e.targetName;
+        if pjob ~= nil then pkey = pkey .. '\t' .. pjob; end
+        local pr = rows[pkey];
+        if pr == nil then
+            pr = { name = e.targetName, job = pjob, isMob = false };
+            rows[pkey] = pr;
+            table.insert(order, pkey);
+        end
+        bump(pr, 'counter');
+        addDmg(pr, 'counterDmg', cd);
+        addDmg(pr, 'damage', cd);
+    end
+
     local name, isMob, job, petName = rowKeyFor(e, groupField);
     -- 2026-10-30: one row per player per job (Lift WAR / Lift MNK are
     -- separate rows). Mobs, pets and job-less events keep one row.
@@ -735,8 +763,9 @@ local function computeRows(groupField, budget, liveOnly)
     local tk = trackingKey();
     local now = os.clock();
     local c = rowsCache[cacheKey];
-    if c == nil or c.events ~= events or c.tk ~= tk or n < c.done then
-        c = { events = events, tk = tk, done = 0, rows = {}, order = {}, list = {},
+    local ctr = settings.data.guiShowCounters ~= false; -- 2026-12-02 counters toggle
+    if c == nil or c.events ~= events or c.tk ~= tk or c.ctr ~= ctr or n < c.done then
+        c = { events = events, tk = tk, ctr = ctr, done = 0, rows = {}, order = {}, list = {},
               clock = newCombatClock(), combatSeconds = 0, at = -math.huge, id = 0 };
         rowsCache[cacheKey] = c;
     end
@@ -1249,6 +1278,7 @@ end
 -- action drops out while a job is picked.
 local function computeIsolation(isoKey, wf, mf, jf)
     local events = currentEvents();
+    local ctrOn = settings.data.guiShowCounters ~= false; -- 2026-12-02
     local iso = {
         name = isoKey, found = false, matched = 0,
         phys = {
@@ -1257,6 +1287,9 @@ local function computeIsolation(isoKey, wf, mf, jf)
             ranged = newLine('Ranged attack'),
             rws    = newLine('Ranged weaponskill'),
             pet    = newLine('Pet melee'),
+            -- 2026-12-02: counter-attacks (Retaliation) -- only filled
+            -- while the Settings counters toggle is on
+            counter = newLine('Counters (Retaliation)'),
         },
         -- 2026-10-30: Physical shows one line per WS name
         physWs = newBucket(), physRws = newBucket(),
@@ -1511,6 +1544,27 @@ local function computeIsolation(isoKey, wf, mf, jf)
                 end
             elseif pass and taken then
                 addTaken(namedLine(iso.taken, TYPE_LABEL[t] or tostring(t)), e, t, outcome, dmg);
+                -- 2026-12-02: this player countered the swing -> damage dealt
+                if ctrOn and type(e.counterDamage) == 'number' then
+                    local cd = type(e.counterDamage) == 'number' and e.counterDamage or 0;
+                    local cl = iso.phys.counter;
+                    cl.count = cl.count + 1;
+                    cl.hits = cl.hits + 1;
+                    noteDamage(cl, cd);
+                    if opp ~= nil then
+                        local label = labelFor(opp, e.actorEntityName);
+                        local el = iso.enemies.map[label];
+                        if el == nil then
+                            el = newEnemyLine(label);
+                            iso.enemies.map[label] = el;
+                            table.insert(iso.enemies.list, el);
+                        end
+                        -- into Melee/rng dmg + Damage; not a hit or miss
+                        el.count = el.count + 1;
+                        el.physDmg = el.physDmg + cd;
+                        noteDamage(el, cd);
+                    end
+                end
             end
         end
     end
@@ -1943,6 +1997,13 @@ local function drawSettingsBody()
         settings.data.guiShowEnemies = showEnemies[1];
         pcall(settings.save);
     end
+    -- 2026-12-02: counters (WAR Retaliation) on/off
+    local showCtr = { settings.data.guiShowCounters ~= false };
+    if imgui.Checkbox('Count Retaliation / counters as your damage', showCtr) then
+        settings.data.guiShowCounters = showCtr[1];
+        pcall(settings.save);
+    end
+    imgui.TextDisabled('  Adds to Damage/DPS + a breakdown line. Columns: Settings > Defense.');
     imgui.Separator();
 
 
@@ -2321,14 +2382,17 @@ local function isoResult()
     local n = #events;
     local now = os.clock();
     local d = isoDone;
-    local sameView = d ~= nil and d.player == player and d.fkey == fkey and d.events == events;
+    local ctr = settings.data.guiShowCounters ~= false; -- 2026-12-02 counters toggle
+    local sameView = d ~= nil and d.player == player and d.fkey == fkey and d.events == events
+        and d.ctr == ctr;
     if sameView and (d.n == n or (now - d.at) < REFRESH_SECONDS) then
         return d.iso;
     end
-    if isoJob == nil or isoJob.player ~= player or isoJob.fkey ~= fkey or isoJob.events ~= events then
+    if isoJob == nil or isoJob.player ~= player or isoJob.fkey ~= fkey or isoJob.events ~= events
+            or isoJob.ctr ~= ctr then
         local wf, mf, jf = state.wf, state.mf, state.jf;
         isoJob = {
-            player = player, fkey = fkey, events = events, n = n,
+            player = player, fkey = fkey, events = events, n = n, ctr = ctr,
             co = coroutine.create(function() return computeIsolation(player, wf, mf, jf); end),
         };
     end
@@ -2341,7 +2405,8 @@ local function isoResult()
         error(res, 0);
     end
     if coroutine.status(isoJob.co) == 'dead' then
-        isoDone = { player = player, fkey = fkey, events = events, n = isoJob.n, at = now, iso = res };
+        isoDone = { player = player, fkey = fkey, events = events, n = isoJob.n, at = now, iso = res,
+                    ctr = isoJob.ctr };
         isoJob = nil;
         return res;
     end
@@ -2397,6 +2462,7 @@ local function drawIsolation()
     table.insert(physLines, iso.phys.ranged);
     for _, l in ipairs(iso.physRws.list) do table.insert(physLines, l); end
     if iso.phys.pet.count > 0 then table.insert(physLines, iso.phys.pet); end
+    if iso.phys.counter.count > 0 then table.insert(physLines, iso.phys.counter); end
     drawIsoTable('mobparser.iso.phys', 'Physical', {
         { 'Type',     function(l) return l.label; end },
         -- swings/shots for auto-attacks, uses for weaponskills

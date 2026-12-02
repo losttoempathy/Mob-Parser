@@ -55,6 +55,11 @@ local function defaults()
         -- Find box above the Player view (2026-11-30): hides player rows
         -- whose name doesn't contain this text. '' = show everyone.
         guiNameFilter = '',
+        -- Counters (2026-12-02): credit a player's counter-attacks (WAR
+        -- Retaliation etc.) to that player -- Counters + Counter dmg
+        -- columns, Damage/DPS totals, and a line in the breakdown view.
+        -- Off = counters left out entirely, as before. Toggle in Settings.
+        guiShowCounters = true,
     };
 end
 

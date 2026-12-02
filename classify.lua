@@ -61,6 +61,14 @@ classify.MSG = {
     -- a "[Orc Grappler] 4 counter -> PlayerC" line in the chat log at the
     -- same second. Used by classify.offense (mob countered OUR swing).
     SPIKE_COUNTER = 33,
+    -- 2026-12-02: AscensionXI WAR Retaliation. Spike block on an ordinary
+    -- mob swing (seen on a HIT), param = damage the player dealt back.
+    -- Evidence: chat log 12-02 "Lift retaliates. Tomb Bone Mage takes 83
+    -- points of damage." at the second mobparser logged that mob's hit on
+    -- Lift; simplelog's action_messages.lua [536] has the same text and
+    -- its actionhandlers.lua names spike 536 'retaliation' (535 = the
+    -- counter eaten by shadows: param is a shadow count, not damage).
+    SPIKE_RETALIATION = 536,
     SPIKE_DMG   = 44,
     CRIT        = 67,
     PARRY       = 70,
@@ -1117,7 +1125,7 @@ end
 -- against live CatsEyeXI data (see packet_ground_truth.md).
 -- ===========================================================================
 
-function classify.defense(result)
+function classify._defenseCore(result)
     local msg      = result.message;
     local reaction = result.reaction;
     local dmg      = result.param or 0;
@@ -2256,6 +2264,20 @@ end
 ---@return string outcome, number damage, table|nil raw
 function classify.itemUseDefense(result)
     return classifyItemUse(result);
+end
+
+-- 2026-12-02: Retaliation rides on the swing's spike block whatever the
+-- swing did, so it's read here, around the normal defense classification:
+-- the swing keeps its own outcome/damage (hit, crit, parry...) and the
+-- retaliation damage goes out as counterDamage (a LIFTED_FIELD).
+function classify.defense(result)
+    local outcome, dmg, extra = classify._defenseCore(result);
+    if result.has_spike_effect
+            and result.spike_effect_message == classify.MSG.SPIKE_RETALIATION then
+        extra = extra or {};
+        extra.counterDamage = result.spike_effect_param;
+    end
+    return outcome, dmg, extra;
 end
 
 return classify;
