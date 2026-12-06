@@ -1,6 +1,6 @@
 # mobparser
 
-**Version 1.3**
+**Version 1.4**
 
 A combat parser for **Final Fantasy XI** on **Ashita v4**, built for the AscensionXI private server.
 
@@ -73,7 +73,12 @@ Click **Iso** on any row to see that player's full breakdown:
 **Filters** in Iso (stack them together):
 - **Main / Sub / Ranged / Ammo**: only swings made with a given weapon (your own character only)
 - **Monster**: one mob by name, or one specific spawn of it
+- **Food**: one food, or **(no food)** (your own character only)
+- **Buff** + **with / without**: rows with (or without) one buff, whatever else was up
+- **Buff set**: one exact combination, e.g. `Haste,Berserk`, or **(no buffs)**
 - **Reset filters** clears them all
+
+While a Food or Buff filter is on, only rows recorded since food/buff tagging started count, and pet rows drop out (they aren't tagged).
 
 Click **< Full list** to go back.
 
@@ -103,6 +108,7 @@ Click **XP** next to Group by to see experience and Limit Points per kill instea
 - Clear session data on zone
 - Make a party save when the session is cleared
 - Chat channel for reports (say, party or linkshell)
+- Tag your rows with your food + buffs (on by default)
 - Per-stat display and tracking toggles
 - Row colors (color editor, or reset to black and grey)
 
@@ -123,7 +129,11 @@ Settings are saved in `Ashita\config\addons\mobparser\settings.lua`.
 | `/mobparser status` | Session size, database, XP log and party-save status |
 | `/mobparser debug [on\|off]` | Turn the debug log on or off until the next reload |
 | `/mobparser reclassify` | Re-check the all-time database and every party save with the current rules: events saved as unknown by an older version get their proper type, and numbers that were never damage (a buff's status ID, Despoil's item, Harvest's MP, Mug's gil...) stop counting as damage. Runs in the background and says when it's done. Keeps the old files as backups. |
+| `/mobparser buffs` | Food/buff tagging: shows what's up on you now, which of it is tagged, and the tag list. `buffs on\|off`, `buffs add <name>`, `buffs remove <name>`, `buffs reset` |
 | `/mobparser help` | List the commands and show the current window key |
+
+### Food and buffs
+Every row about you (your own actions, and mob attacks on you) records the food you'd eaten and the combat buffs you had up. The food name is caught when you eat; chat shows `food: <name>` to confirm. The buff list (Haste, Protect, Berserk, Hasso, Resonance...) can be changed with `/mobparser buffs add|remove`. Use `/mobparser buffs` with a buff up to see its exact name. These tags are saved in the database, party saves and exports, and drive the Food / Buff filters in Iso.
 
 ### Window key
 The default is **Ctrl+M**. Change it with `/mobparser bind`:

@@ -969,6 +969,15 @@ end
 -- File scope since 2026-10-30 (was rebuilt for every target).
 local HAND_BY_ANIMATION = { [0] = 'main', [1] = 'sub', [2] = 'other', [3] = 'other', [4] = 'other' };
 
+-- (2026-12-05) food + buff tags on your rows (self_buffs.lua). pcall'd:
+-- capture works the same without it.
+local sbOk, self_buffs = pcall(require, 'self_buffs');
+if not sbOk then self_buffs = nil; end
+local function isLocalPlayer(serverId)
+    local okY, pl = pcall(GetPlayerEntity);
+    return (okY and pl ~= nil and pl.ServerId == serverId) or false;
+end
+
 function combat_router.handlePacket(packetId, packetData, dlacState)
     if packetId ~= 0x028 then
         return;
@@ -1013,6 +1022,17 @@ function combat_router.handlePacket(packetId, packetData, dlacState)
     -- results should still be treated as "needs in-game verification,"
     -- not blindly trusted -- which is the whole point of this test.
     local actorIsTrackedPlayerOrPet = combat_router.ashita.isTrackedPlayerOrPet(action.actor_id);
+    -- (2026-12-05) your own item use: lets self_buffs name your food (it
+    -- only counts if the Food icon appears right after -- see self_buffs).
+    -- cmd_arg is the item id (Lift's item_use rows: 4181 Instant Warp,
+    -- 28540 Warp Ring).
+    -- actorIsYou = you, not your pet (only asked when the cheap tracked
+    -- check already said "you or your pet").
+    local actorIsYou = actorIsTrackedPlayerOrPet and isLocalPlayer(action.actor_id);
+    if self_buffs ~= nil and action.category == combat_router.CATEGORY.ITEM_FINISH
+        and actorIsYou then
+        pcall(self_buffs.onItemUse, action.cmd_arg);
+    end
     -- PERF (2026-10-30): isMonster is now LAZY -- only asked when the actor
     -- is not you/your party AND the target is you (the only case where
     -- determineSide reads it). Was computed for every action packet in the
@@ -1138,6 +1158,21 @@ function combat_router.handlePacket(packetId, packetData, dlacState)
             worn, gearStatus = currentGearWorn(dlacState);
         end
         local rowWorn = needGear and worn or nil;
+        -- (2026-12-05) food / buffs: only rows that are about YOU (your own
+        -- action, or a mob's action on you) -- not your pet's, not party's.
+        local rowFood, rowBuffs = nil, nil;
+        if self_buffs ~= nil then
+            local aboutYou;
+            if side == 'defense' then
+                aboutYou = targetIsYou and not combat_router.ashita.isPet(target.id);
+            else
+                aboutYou = actorIsYou;
+            end
+            if aboutYou then
+                local okT, f, b = pcall(self_buffs.tags);
+                if okT then rowFood, rowBuffs = f, b; end
+            end
+        end
 
         -- debug_log.lua: still-active testing diagnostic. PERF
         -- (2026-10-30): the 16-slot gear signature string is only built
@@ -1288,7 +1323,7 @@ function combat_router.handlePacket(packetId, packetData, dlacState)
             -- category 3, actionId 143 (no stock ability 143 in the client),
             -- with plain melee messages, 1-2 hits = parried swings. Logged
             -- right after "<SAM> anticipates the attack" every time (7 rows,
-            -- Jpmidnight, 11-26). Typed as a damaging JA, not a WS use.
+            -- PlayerK, 11-26). Typed as a damaging JA, not a WS use.
             local fudoOutcome = nil;
             if action.category == combat_router.CATEGORY.WEAPONSKILL and actionId == 143 then
                 local o = result.outcome;
@@ -1325,6 +1360,8 @@ function combat_router.handlePacket(packetId, packetData, dlacState)
                 hitIndex = result.hitIndex,
                 hitCount = result.hitCount,
                 hand = hand, -- 'main'/'sub'/'other'/nil, melee only -- see above
+                food = rowFood,   -- (2026-12-05) self_buffs.lua; nil = none / not your row
+                buffs = rowBuffs, -- (2026-12-05) 'Berserk,Haste' in tag-list order
             };
             combat_router.attachRaw(fields, result.outcome, result.raw);
             -- (2026-11-25) the category-3 ranged shot (actionId 195) is not
@@ -1426,6 +1463,8 @@ function combat_router.handlePacket(packetId, packetData, dlacState)
                 aeFields.outcome = result.addEffectOutcome;
                 aeFields.damage = result.addEffectDamage;
                 aeFields.worn = rowWorn;
+                aeFields.food = rowFood;   -- (2026-12-05)
+                aeFields.buffs = rowBuffs;
                 aeFields.hitIndex = result.hitIndex;
                 aeFields.hitCount = result.hitCount;
                 combat_router.attachRaw(aeFields, result.addEffectOutcome, result.addEffectRaw);

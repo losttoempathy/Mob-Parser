@@ -112,7 +112,8 @@ function mini.render(visible, getRows)
     imgui.PushStyleColor(ImGuiCol_TitleBg, { 0.04, 0.05, 0.07, 0.55 });
     imgui.PushStyleColor(ImGuiCol_TitleBgActive, { 0.09, 0.11, 0.15, 0.65 });
     local flags = bit.bor(ImGuiWindowFlags_AlwaysAutoResize, ImGuiWindowFlags_NoResize, ImGuiWindowFlags_NoCollapse);
-    if imgui.Begin('DPS - Session###mobparser_mini', visible, flags) then
+    local began = imgui.Begin('DPS - Session###mobparser_mini', visible, flags);
+    if began then
         -- Same as the main window: an error shows in the window instead of
         -- counting toward the addon's GUI error shutoff.
         local ok, err = pcall(function () drawRows(getRows()); end);

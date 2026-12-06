@@ -60,6 +60,19 @@ local function defaults()
         -- columns, Damage/DPS totals, and a line in the breakdown view.
         -- Off = counters left out entirely, as before. Toggle in Settings.
         guiShowCounters = true,
+        -- Food + buff tags on your rows (2026-12-05, self_buffs.lua): adds
+        -- food / buffs fields to your own rows. Toggle in Settings or
+        -- /mobparser buffs on|off.
+        buffTagging = true,
+        -- Comma-separated status names to tag (case-insensitive). '' = the
+        -- default list (self_buffs.DEFAULT_LIST). /mobparser buffs add|remove.
+        buffTagList = '',
+        -- Food you last ate (caught on eat), kept across a reload while the
+        -- Food icon is up. Written by self_buffs.lua.
+        lastFood = '',
+        -- os.time() of the first load with buff tagging (set by
+        -- self_buffs.lua). GUI food/buff filters skip rows older than this.
+        -- (absent until then)
     };
 end
 

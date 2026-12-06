@@ -56,6 +56,7 @@ local action_names = {};
 local CAT = { WS = 3, MAGIC = 4, JA = 6, MOB_TP = 11, PET_TP = 13, UNBLINKABLE_JA = 14 };
 local JA_OFFSET = 512;
 local MOB_TP_OFFSET = 256;
+local WS_HIGH_FIRST, WS_HIGH_LAST, WS_HIGH_SHIFT = 0x2100, 0x21FF, 0x2000;
 
 -- ---------------------------------------------------------------------------
 -- Pure logic (no Ashita dependency -- testable offline)
@@ -79,6 +80,12 @@ function action_names.lookupFor(category, id, outcome)
     elseif category == CAT.WS then
         if action_names.isJaOnWsCategory(outcome) then
             return 'ability', id + JA_OFFSET;
+        end
+        -- (2026-12-02, AscensionXI addon audit) weaponskills 256-511 arrive
+        -- as action ids 0x2100-0x21FF (8448-8703); the resource id is
+        -- id - 0x2000. None ship yet -- not confirmed by a capture.
+        if id >= WS_HIGH_FIRST and id <= WS_HIGH_LAST then
+            return 'ability', id - WS_HIGH_SHIFT;
         end
         return 'ability', id;
     elseif category == CAT.MOB_TP then

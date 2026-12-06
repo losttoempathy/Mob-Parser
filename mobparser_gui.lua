@@ -275,6 +275,7 @@ local state = {
     wf         = {},          -- isolation weapon filter (see computeIsolation)
     mf         = nil,         -- isolation monster filter (see computeIsolation)
     jf         = nil,         -- isolation job filter: nil = all jobs, else 'WAR' etc.
+    tf         = nil,         -- (2026-12-05) food / buff filter, see mobparser_gui._tf
     xpView     = false,       -- (2026-11-26) XP view instead of the damage table
 };
 
@@ -1271,12 +1272,65 @@ local function filterKey(wf, mf, jf)
     return fkStr;
 end
 
+-- ---------------------------------------------------------------------------
+-- Food / buff filter (2026-12-05). Rows of yours carry `food` and `buffs`
+-- (self_buffs.lua). state.tf = nil (off) or
+--   { food = nil | name | NO_FOOD, buff = nil | name, without = bool,
+--     set = nil | 'Haste,Berserk' | NO_BUFFS, key = cache-key string }
+-- While any part is on: only rows of YOURS recorded since tagging started
+-- (settings.buffTagSince) count; older rows and pet rows (never tagged)
+-- drop out. Kept in a table -- this file is at the 200-local limit.
+-- ---------------------------------------------------------------------------
+mobparser_gui._tf = { NO_FOOD = '(no food)', NO_BUFFS = '(no buffs)' };
+
+-- Builds a tf table (nil when nothing is picked) with its cache key.
+function mobparser_gui._tf.make(food, buff, without, set)
+    if food == nil and buff == nil and set == nil then return nil; end
+    return { food = food, buff = buff, without = without and true or false, set = set,
+        key = table.concat({ food or '-', buff or '-', without and 'w/o' or 'w', set or '-' }, '|') };
+end
+
+function mobparser_gui._tf.since()
+    local t = settings.data.buffTagSince;
+    return type(t) == 'number' and t or math.huge;
+end
+
+-- Does event e pass tf? (tf non-nil; e is a row of yours, not a pet's)
+function mobparser_gui._tf.pass(tf, e, since)
+    if type(e.timestamp) ~= 'number' or e.timestamp < since then return false; end
+    if tf.food ~= nil then
+        if tf.food == mobparser_gui._tf.NO_FOOD then
+            if e.food ~= nil then return false; end
+        elseif e.food ~= tf.food then return false; end
+    end
+    if tf.buff ~= nil then
+        local has = type(e.buffs) == 'string'
+            and (',' .. e.buffs .. ','):find(',' .. tf.buff .. ',', 1, true) ~= nil;
+        if has == tf.without then return false; end
+    end
+    if tf.set ~= nil then
+        if tf.set == mobparser_gui._tf.NO_BUFFS then
+            if e.buffs ~= nil then return false; end
+        elseif e.buffs ~= tf.set then return false; end
+    end
+    return true;
+end
+
+-- Dropdown options from a tagged row of yours.
+function mobparser_gui._tf.note(opt, e)
+    opt.food[e.food or mobparser_gui._tf.NO_FOOD] = true;
+    opt.sets[e.buffs or mobparser_gui._tf.NO_BUFFS] = true;
+    if type(e.buffs) == 'string' then
+        for b in e.buffs:gmatch('[^,]+') do opt.buffs[b] = true; end
+    end
+end
+
 -- jf (2026-10-30): job filter -- nil = all jobs, else a job abbreviation
 -- ('WAR'). Own events use the event's own job; damage taken uses the
 -- player's most recent job seen before that event (defense events don't
 -- carry the target's job), so a hit taken before the player's first own
 -- action drops out while a job is picked.
-local function computeIsolation(isoKey, wf, mf, jf)
+local function computeIsolation(isoKey, wf, mf, jf, tf)
     local events = currentEvents();
     local ctrOn = settings.data.guiShowCounters ~= false; -- 2026-12-02
     local iso = {
@@ -1301,7 +1355,8 @@ local function computeIsolation(isoKey, wf, mf, jf)
         pets = { all = newPetLine('Pets'), bySummon = newBucket() },
         dealt = 0, healed = 0,
         -- filter dropdown options
-        opt = { main = {}, sub = {}, range = {}, ammo = {}, mobs = {}, jobs = {} },
+        opt = { main = {}, sub = {}, range = {}, ammo = {}, mobs = {}, jobs = {},
+                tf = { food = {}, buffs = {}, sets = {} } }, -- 2026-12-05
     };
     local isoIsMob = isoKey:sub(-6) == ' (mob)';
     local baseName = (isoKey:gsub(' %(mob%)$', ''));
@@ -1311,8 +1366,13 @@ local function computeIsolation(isoKey, wf, mf, jf)
     iso.gearOn = (not isoIsMob) and gearLookupAvailable() and (localPlayerName() == baseName);
     if not iso.gearOn then wf = {}; end
     if isoIsMob then mf = nil; jf = nil; end
+    -- 2026-12-05: food / buff filter -- only on your own breakdown (only
+    -- your rows are tagged)
+    iso.tagOn = (not isoIsMob) and (localPlayerName() == baseName);
+    if not iso.tagOn then tf = nil; end
+    local tagSince = mobparser_gui._tf.since();
     local wfOn = weaponFilterActive(wf);
-    iso.filtering = wfOn or (mf ~= nil) or (jf ~= nil);
+    iso.filtering = wfOn or (mf ~= nil) or (jf ~= nil) or (tf ~= nil);
     local lastJob = nil; -- this player's most recent job, for damage taken
 
     local gearCache = {};
@@ -1392,10 +1452,18 @@ local function computeIsolation(isoKey, wf, mf, jf)
             if opp ~= nil then noteMob(opp); end
             local thisJob = mine and evJob or lastJob;
             if mine and evJob ~= nil then iso.opt.jobs[evJob] = true; end
+            -- 2026-12-05: pet rows are never tagged; neither are rows
+            -- from before tagging started
+            local tagRow = iso.tagOn and petName == nil and type(e.timestamp) == 'number'
+                and e.timestamp >= tagSince;
+            if tagRow and mine then mobparser_gui._tf.note(iso.opt.tf, e); end
 
             local pass = true;
             if jf ~= nil and thisJob ~= jf then pass = false; end
             if pass and wfOn and not passWeapon(wf, g) then pass = false; end
+            if pass and tf ~= nil and (not tagRow or not mobparser_gui._tf.pass(tf, e, tagSince)) then
+                pass = false;
+            end
             if pass and mf ~= nil then
                 if opp == nil then
                     pass = false;
@@ -1743,6 +1811,50 @@ local function popTheme(n)
     if n > 0 then imgui.PopStyleColor(n); end
 end
 
+-- ===========================================================================
+-- Docked title bar + tabs (2026-12-03). When windows are docked together
+-- the shared title bar and its tabs belong to ImGui's dock node, which is
+-- drawn during NewFrame from the GLOBAL style, before any addon pushes
+-- colours -- so pushTheme() cannot reach them and they show Ashita's
+-- default orange. Every frame a mobparser window is drawn, write the
+-- global title-bar and tab colours to a black/grey scale. Must run AFTER
+-- popTheme(): PopStyleColor restores the pre-push value, undoing any
+-- write made between the push and the pop. Global: other
+-- addons' windows that do not push their own title/tab colours turn
+-- black/grey too. Kept on the module table (not locals): this file's
+-- main chunk is at Lua's 200-local limit.
+-- ===========================================================================
+mobparser_gui._dockColors = {
+    { 'ImGuiCol_TitleBg',                   { 0.00, 0.00, 0.00, 1.00 } },
+    { 'ImGuiCol_TitleBgActive',             { 0.00, 0.00, 0.00, 1.00 } },
+    { 'ImGuiCol_TitleBgCollapsed',          { 0.00, 0.00, 0.00, 1.00 } },
+    { 'ImGuiCol_Tab',                       { 0.10, 0.10, 0.10, 1.00 } },
+    { 'ImGuiCol_TabHovered',                { 0.32, 0.32, 0.32, 1.00 } },
+    { 'ImGuiCol_TabSelected',               { 0.24, 0.24, 0.24, 1.00 } },   -- imgui 1.90.9+
+    { 'ImGuiCol_TabActive',                 { 0.24, 0.24, 0.24, 1.00 } },   -- older imgui
+    { 'ImGuiCol_TabSelectedOverline',       { 0.55, 0.55, 0.55, 1.00 } },
+    { 'ImGuiCol_TabDimmed',                 { 0.07, 0.07, 0.07, 1.00 } },
+    { 'ImGuiCol_TabUnfocused',              { 0.07, 0.07, 0.07, 1.00 } },
+    { 'ImGuiCol_TabDimmedSelected',         { 0.16, 0.16, 0.16, 1.00 } },
+    { 'ImGuiCol_TabUnfocusedActive',        { 0.16, 0.16, 0.16, 1.00 } },
+    { 'ImGuiCol_TabDimmedSelectedOverline', { 0.30, 0.30, 0.30, 1.00 } },
+};
+
+function mobparser_gui._blackDockTitle()
+    pcall(function ()
+        local cols = imgui.GetStyle().Colors;
+        for _, e in ipairs(mobparser_gui._dockColors) do
+            local id = _G[e[1]];
+            if (type(id) == 'number') then
+                local col, v = cols[id + 1], e[2];
+                if (col ~= nil) then
+                    col.x = v[1]; col.y = v[2]; col.z = v[3]; col.w = v[4];
+                end
+            end
+        end
+    end);
+end
+
 local function drawColorSettings()
     ensureColorsLoaded();
     imgui.TextDisabled('Click a swatch to pick a colour; last value is opacity.');
@@ -2004,6 +2116,16 @@ local function drawSettingsBody()
         pcall(settings.save);
     end
     imgui.TextDisabled('  Adds to Damage/DPS + a breakdown line. Columns: Settings > Defense.');
+    -- 2026-12-05: food + buff tags (self_buffs.lua). Required on the spot,
+    -- not a new top-level local (this file is at the 200-local limit).
+    local sbOk2, sb = pcall(require, 'self_buffs');
+    if sbOk2 and sb ~= nil then
+        local tagOn = { sb.isEnabled() };
+        if imgui.Checkbox('Tag your rows with your food + buffs', tagOn) then
+            sb.setEnabled(tagOn[1]);
+        end
+        imgui.TextDisabled('  Saved in the data + export. /mobparser buffs to see / edit the list.');
+    end
     imgui.Separator();
 
 
@@ -2058,7 +2180,8 @@ local function drawColorsWindow()
         return;
     end
     local pushed = pushTheme();
-    if imgui.Begin('mobparser colors', state.colorsVisible) then
+    local began = imgui.Begin('mobparser colors', state.colorsVisible);
+    if began then
         local ok, err = pcall(drawColorSettings);
         if not ok then imgui.TextDisabled('colors error: ' .. tostring(err)); end
     end
@@ -2069,7 +2192,8 @@ end
 local function drawSettings()
     if not state.settingsVisible[1] then return; end
     local pushed = pushTheme();
-    if imgui.Begin('mobparser settings', state.settingsVisible) then
+    local began = imgui.Begin('mobparser settings', state.settingsVisible);
+    if began then
         local ok, err = pcall(drawSettingsBody);
         if not ok then imgui.TextDisabled('settings error: ' .. tostring(err)); end
     end
@@ -2311,6 +2435,47 @@ local function monsterCombo(id, mf, opt)
     return changed, new;
 end
 
+-- 2026-12-05: Food / Buff (with|without) / Buff set dropdowns. Current
+-- picks stay listed even when a stacked filter hid all their rows.
+function mobparser_gui._tf.draw(iso)
+    local T = mobparser_gui._tf;
+    local tf = state.tf or {};
+    local o = iso.opt.tf;
+    local function keep(set, cur) if cur ~= nil then set[cur] = true; end return set; end
+    local food, buff, without, bset = tf.food, tf.buff, tf.without, tf.set;
+    local changed = false;
+
+    imgui.Text('Food');
+    imgui.SameLine();
+    local ch, v = nameCombo('mobparser_tf_food', food, keep(o.food, food));
+    if ch then food = v; changed = true; end
+
+    imgui.SameLine();
+    imgui.Text('Buff');
+    imgui.SameLine();
+    ch, v = nameCombo('mobparser_tf_buff', buff, keep(o.buffs, buff));
+    if ch then buff = v; changed = true; end
+    if buff ~= nil then
+        imgui.SameLine();
+        if imgui.Button((without and 'without' or 'with') .. '###mobparser_tf_without') then
+            without = not without; changed = true;
+        end
+    end
+
+    imgui.SameLine();
+    imgui.Text('Buff set');
+    imgui.SameLine();
+    ch, v = nameCombo('mobparser_tf_set', bset, keep(o.sets, bset));
+    if ch then bset = v; changed = true; end
+
+    if changed then state.tf = T.make(food, buff, without, bset); end
+    if state.tf ~= nil then
+        imgui.TextDisabled('  Food/buff filters: only your own rows recorded since tagging started (' ..
+            os.date('%Y-%m-%d %H:%M', T.since() ~= math.huge and T.since() or os.time()) ..
+            '); pet rows drop out.');
+    end
+end
+
 local function drawFilters(iso, isoIsMob)
     local wf = state.wf;
     if iso.gearOn then
@@ -2355,12 +2520,14 @@ local function drawFilters(iso, isoIsMob)
         local ch, v = monsterCombo('mobparser_mf', state.mf, iso.opt.mobs);
         if ch then state.mf = v; end
     end
-    if weaponFilterActive(wf) or state.mf ~= nil or state.jf ~= nil then
+    if iso.tagOn then mobparser_gui._tf.draw(iso); end -- 2026-12-05
+    if weaponFilterActive(wf) or state.mf ~= nil or state.jf ~= nil or state.tf ~= nil then
         imgui.SameLine();
         if imgui.Button('Reset filters###mobparser_filter_reset') then
             state.wf = {};
             state.mf = nil;
             state.jf = nil;
+            state.tf = nil;
         end
     end
 end
@@ -2378,6 +2545,7 @@ local isoJob = nil;    -- { player, fkey, events, n, co }
 local function isoResult()
     local player = state.isolated;
     local fkey = filterKey(state.wf, state.mf, state.jf);
+    if state.tf ~= nil then fkey = fkey .. '|' .. state.tf.key; end -- 2026-12-05
     local events = currentEvents();
     local n = #events;
     local now = os.clock();
@@ -2390,10 +2558,10 @@ local function isoResult()
     end
     if isoJob == nil or isoJob.player ~= player or isoJob.fkey ~= fkey or isoJob.events ~= events
             or isoJob.ctr ~= ctr then
-        local wf, mf, jf = state.wf, state.mf, state.jf;
+        local wf, mf, jf, tf = state.wf, state.mf, state.jf, state.tf;
         isoJob = {
             player = player, fkey = fkey, events = events, n = n, ctr = ctr,
-            co = coroutine.create(function() return computeIsolation(player, wf, mf, jf); end),
+            co = coroutine.create(function() return computeIsolation(player, wf, mf, jf, tf); end),
         };
     end
     sliceDeadline = now + SLICE_BUDGET;
@@ -2734,6 +2902,7 @@ local function drawDataButtons()
             state.wf = {};
             state.mf = nil;
             state.jf = nil;
+            state.tf = nil; -- 2026-12-05
             runAction('wipe');
         end
     end
@@ -3198,7 +3367,8 @@ end
 local function drawManageWindow()
     if not state.manageVisible[1] then return; end
     local pushed = pushTheme();
-    if imgui.Begin('mobparser manage data', state.manageVisible) then
+    local began = imgui.Begin('mobparser manage data', state.manageVisible);
+    if began then
         local ok, err = pcall(drawManageBody);
         if not ok then imgui.TextDisabled('manage data error: ' .. tostring(err)); end
     end
@@ -3442,6 +3612,7 @@ local function drawMainBody()
                                 if state.isolated ~= r.name or state.jf ~= r.job then
                                     state.wf = {};
                                     state.mf = nil;
+                                    state.tf = nil; -- 2026-12-05
                                 end
                                 state.isolated = r.name;
                                 -- 2026-10-30: open on this row's job
@@ -3482,7 +3653,8 @@ local function drawMainWindow()
     if not state.windowVisible[1] then return; end
 
     local pushed = pushTheme();
-    if imgui.Begin('mobparser', state.windowVisible) then
+    local began = imgui.Begin('mobparser', state.windowVisible);
+    if began then
         local ok, err = pcall(drawMainBody);
         if not ok then imgui.TextDisabled('gui error: ' .. tostring(err)); end
     end
@@ -3492,6 +3664,8 @@ local function drawMainWindow()
     drawSettings();
     drawColorsWindow();
     drawManageWindow();
+    -- After every popTheme: a write inside a push/pop pair is undone by the pop.
+    mobparser_gui._blackDockTitle();
 end
 
 -- Mini DPS window (2026-11-13). Rows come from the same aggregator as the
@@ -3504,6 +3678,7 @@ end
 function mobparser_gui._mini.draw()
     if not state.miniVisible[1] then return; end
     mobparser_gui._mini.lib.render(state.miniVisible, mobparser_gui._mini.rows);
+    mobparser_gui._blackDockTitle();
     if not state.miniVisible[1] then -- closed with its X: remember that
         settings.data.guiMiniVisible = false;
         pcall(settings.save);

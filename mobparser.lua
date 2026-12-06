@@ -8,6 +8,7 @@ event with your worn gear (client memory, dlac as fallback), and keeps:
   - the all-time database, db\events.jsonl (alltime_db.lua)
   - a party save of each cleared session, db\saves\ (party_saves.lua)
   - XP / Limit Points per kill (0x02D), session + db\xp.jsonl (xp_log.lua)
+  - your food + combat buffs on your own rows (self_buffs.lua)
 Sends nothing to the server and never blocks or edits a packet.
 
 Commands: /mobparser help.
@@ -15,7 +16,7 @@ Commands: /mobparser help.
 
 addon.name    = 'mobparser';
 addon.author  = 'mobparser project';
-addon.version = '1.3';
+addon.version = '1.4';
 addon.desc    = 'Read-only combat capture, all-time database and party saves, with an in-game GUI.';
 
 -- Redundant with Ashita's own search path; kept as cheap insurance.
@@ -67,6 +68,15 @@ if not xpOk then
     print(chat.header('mobparser') .. chat.message(
         'XP module failed to load (non-fatal): ' .. tostring(xp_log)));
     xp_log = nil;
+end
+
+-- Food + buff tags on your rows (2026-12-05). pcall'd like the database --
+-- never stops capture. combat_router requires it too (same module).
+local sbOk, self_buffs = pcall(require, 'self_buffs');
+if not sbOk then
+    print(chat.header('mobparser') .. chat.message(
+        'buff tagging module failed to load (non-fatal): ' .. tostring(self_buffs)));
+    self_buffs = nil;
 end
 
 -- Snapshot the running session into a party save, then wipe it. Every
@@ -199,6 +209,18 @@ ashita.events.register('load', 'mobparser_load', function()
         end
     end
 
+    -- Food + buff tags (2026-12-05): needs settings loaded first.
+    if self_buffs ~= nil then
+        local okSb, sbErr = pcall(self_buffs.init, mobparser_settings, function(m)
+            print(chat.header('mobparser') .. chat.message(m));
+        end);
+        if not okSb then
+            print(chat.header('mobparser') .. chat.message(
+                'buff tagging init failed (non-fatal): ' .. tostring(sbErr)));
+            self_buffs = nil;
+        end
+    end
+
     -- (2026-10-30) One short line instead of the long path dump. The
     -- paths are still available via `/mobparser debug on` and
     -- `/mobparser status`.
@@ -246,6 +268,7 @@ ashita.events.register('packet_in', 'mobparser_packet_in', function(e)
         -- (2026-10-30, perf) entity indexes are per zone: drop the cache.
         -- Always, whatever the Clear-on-zone setting.
         pcall(combat_router.onZone);
+        if self_buffs ~= nil then pcall(self_buffs.onZone); end -- (2026-12-05)
         if mobparser_settings.data.clearOnZone ~= false then
             saveAndWipe('zone'); -- (2026-10-31) party save first
         end
@@ -384,6 +407,30 @@ ashita.events.register('command', 'mobparser_command', function(e)
             end
         end
 
+    elseif sub == 'buffs' then
+        -- (2026-12-05) food + buff tags on your rows (self_buffs.lua).
+        -- /mobparser buffs [on|off|add <name>|remove <name>|reset]
+        local function say(m) print(chat.header('mobparser') .. chat.message(m)); end
+        if self_buffs == nil then
+            say('buff tagging unavailable -- module failed to load.');
+        else
+            local arg = args[3];
+            local rest = e.command:match('^%S+%s+%S+%s+%S+%s+(.+)$');
+            if arg == 'on' or arg == 'off' then
+                self_buffs.setEnabled(arg == 'on');
+                say('buff tagging ' .. (arg == 'on' and 'ON.' or 'OFF.'));
+            elseif arg == 'add' then
+                local _, m = self_buffs.addName(rest); say(m);
+            elseif arg == 'remove' then
+                local _, m = self_buffs.removeName(rest); say(m);
+            elseif arg == 'reset' then
+                local _, m = self_buffs.resetList(); say(m);
+            else
+                for _, line in ipairs(self_buffs.describe()) do say(line); end
+                say('/mobparser buffs on|off | add <name> | remove <name> | reset');
+            end
+        end
+
     elseif sub == 'export' then
         -- See doExport() above (shared with the GUI 'Save export' button).
         local _, msg = doExport();
@@ -488,7 +535,7 @@ ashita.events.register('command', 'mobparser_command', function(e)
     else
         -- Also covers `/mobparser help`.
         print(chat.header('mobparser') .. chat.message(
-            'usage: /mobparser export | wipe | status | gui | mini | report [say|party|linkshell] | debug [on|off] | bind <key> | reclassify (fix old rows + party saves)'));
+            'usage: /mobparser export | wipe | status | gui | mini | report [say|party|linkshell] | debug [on|off] | bind <key> | buffs (food/buff tags) | reclassify (fix old rows + party saves)'));
         print(chat.header('mobparser') .. chat.message(
             'window key: ' .. ((mobparser_keybind ~= nil and mobparser_keybind.current() ~= nil)
                 and mobparser_keybind.describe(mobparser_keybind.current()) or 'none') ..
@@ -536,6 +583,10 @@ ashita.events.register('d3d_present', 'mobparser_present', function()
                     rc.savesSummary(rc.savesResult)));
             end
         end
+    end
+    if self_buffs ~= nil then -- (2026-12-05) food watch; one buff read a second
+        local okB, errB = pcall(self_buffs.tick);
+        if not okB then reportError('buff tagging error: ', errB); end
     end
     if xp_log ~= nil then -- (2026-11-26) flush db\xp.jsonl / sliced All time load
         local okX, errX = pcall(xp_log.tick);
