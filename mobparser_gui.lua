@@ -130,6 +130,45 @@ function mobparser_gui._nf.set(s)
         pcall(settings.save);
     end
 end
+-- (2026-12-06) Party filter for the Player view (alliance tracking). A
+-- field, not a local (200-locals limit). settings.data.guiPartyFilter:
+-- 0 = all, 1/2/3 = that party. Hides player rows only, like the Find box;
+-- mob rows are left alone. A row with no party tag (data from before
+-- 2026-12-06) counts as party 1.
+mobparser_gui._pf = {};
+function mobparser_gui._pf.get()
+    local f = tonumber(settings.data.guiPartyFilter) or 0;
+    if f ~= 1 and f ~= 2 and f ~= 3 then f = 0; end
+    return f;
+end
+function mobparser_gui._pf.partyOf(r)
+    return (type(r.party) == 'number') and r.party or 1;
+end
+function mobparser_gui._pf.match(r, f)
+    if f == 0 or r.isMob then return true; end
+    return mobparser_gui._pf.partyOf(r) == f;
+end
+-- Same Checkbox-as-radio pattern as the Report-mode and Manage-page pickers.
+function mobparser_gui._pf.draw()
+    local cur = mobparser_gui._pf.get();
+    imgui.SameLine();
+    imgui.Text('  Party:');
+    local opts = { { 0, 'All' }, { 1, 'P1' }, { 2, 'P2' }, { 3, 'P3' } };
+    for _, o in ipairs(opts) do
+        imgui.SameLine();
+        local on = { cur == o[1] };
+        if imgui.Checkbox(o[2] .. '##mobparser_pf_' .. o[1], on) and on[1] and cur ~= o[1] then
+            settings.data.guiPartyFilter = o[1];
+            pcall(settings.save);
+        end
+    end
+end
+-- Name label in the Player view: alliance rows get [P2] / [P3].
+function mobparser_gui._pf.label(r)
+    local p = (not r.isMob) and mobparser_gui._pf.partyOf(r) or 1;
+    if p > 1 then return tostring(r.name) .. ' [P' .. p .. ']'; end
+    return tostring(r.name);
+end
 -- UNVERIFIED in game: first imgui.InputText in this project. Assumed Ashita
 -- v4 shape InputText(label, { text }, maxLen) -> changed, edited in place.
 -- pcall'd by the caller; an error shows in the window instead of the table.
@@ -223,6 +262,7 @@ local DEFAULT_DISPLAY_ON = {
 
 -- DPS: a row's Damage divided by COMBAT TIME -- the time the whole group
 -- spent fighting, measured from event timestamps (1-second resolution,
+-- only events involving a mob since 2026-12-16 -- see _clockSkip;
 -- export_log stamps os.time()). A gap longer than DPS_IDLE_GAP seconds
 -- between consecutive events is treated as downtime (walking to the next
 -- mob, resting) and not counted, so DPS doesn't sink between fights.
@@ -357,7 +397,27 @@ end
 -- whole seconds, so only the distinct seconds matter, and an out-of-order
 -- second only needs its neighbours within DPS_IDLE_GAP looked up.
 local function newCombatClock()
-    return { seen = {}, min = nil, max = nil, total = 0, inexact = false };
+    return { seen = {}, min = nil, max = nil, total = 0, inexact = false, friendly = {} };
+end
+
+-- (2026-12-16) Only fighting moves the combat clock. Buffs, cures, waltzes,
+-- Sneak/Invisible, items etc. cast on a player, pet or trust between pulls
+-- used to chain together under DPS_IDLE_GAP and count as combat time, so
+-- DPS sank while the group walked (Dynamis). Returns true when event e
+-- should NOT touch the clock. Counts nothing else differently.
+--   friendly: ids learned so far -- pets (their own actions) and anything a
+--   mob acts on (defense side: party, alliance, pets, trusts). Player ids
+--   are always below 0x1000000; mobs, pets and trusts are above it.
+-- Kept on the module table: this file is at Lua's 200-local limit.
+mobparser_gui._clockSkip = function(friendly, e)
+    if e.actorIsPet and type(e.actorId) == 'number' then friendly[e.actorId] = true; end
+    local tid = e.targetId;
+    if e.side == 'defense' then
+        if type(tid) == 'number' then friendly[tid] = true; end
+        return false;
+    end
+    if e.type == 'skillchain' or type(tid) ~= 'number' then return false; end
+    return tid < 0x1000000 or friendly[tid] == true;
 end
 
 local function gapValue(g)
@@ -365,8 +425,9 @@ local function gapValue(g)
     return g;
 end
 
-local function combatClockAdd(c, t)
+local function combatClockAdd(c, t, e)
     if type(t) ~= 'number' then return; end
+    if e ~= nil and mobparser_gui._clockSkip(c.friendly, e) then return; end -- 2026-12-16
     if t ~= math.floor(t) then c.inexact = true; return; end
     if c.seen[t] then return; end
     c.seen[t] = true;
@@ -551,8 +612,11 @@ end
 -- written today: export_log stamps os.time()).
 local function computeCombatSecondsSorted(events)
     local times = {};
+    local friendly = {}; -- 2026-12-16: same skip rule as combatClockAdd
     for _, e in ipairs(events) do
-        if type(e.timestamp) == 'number' then table.insert(times, e.timestamp); end
+        if type(e.timestamp) == 'number' and not mobparser_gui._clockSkip(friendly, e) then
+            table.insert(times, e.timestamp);
+        end
     end
     table.sort(times);
     if #times == 0 then return 0; end
@@ -572,7 +636,7 @@ end
 local function computeCombatSeconds(events)
     local c = newCombatClock();
     for _, e in ipairs(events) do
-        combatClockAdd(c, e.timestamp);
+        combatClockAdd(c, e.timestamp, e);
         sliceCheck();
     end
     if c.inexact then return computeCombatSecondsSorted(events); end
@@ -606,6 +670,7 @@ local function accumulateRow(c, e, groupField)
             rows[pkey] = pr;
             table.insert(order, pkey);
         end
+        if type(e.targetParty) == 'number' then pr.party = e.targetParty; end -- 2026-12-06
         bump(pr, 'counter');
         addDmg(pr, 'counterDmg', cd);
         addDmg(pr, 'damage', cd);
@@ -621,6 +686,13 @@ local function accumulateRow(c, e, groupField)
         r = { name = name, job = job, isMob = isMob };
         rows[key] = r;
         table.insert(order, key);
+    end
+    -- (2026-12-06) alliance: which party (1/2/3) this player is in. A pet's
+    -- event carries its owner's party. Rows from before tagging have none
+    -- and count as party 1 (only your own party was recorded back then).
+    if not isMob and (e.side ~= 'defense' or petName ~= nil) then
+        local p = e.actorParty or e.finisherParty;
+        if type(p) == 'number' then r.party = p; end
     end
 
     local outcome = e.outcome or '';
@@ -643,7 +715,7 @@ local function accumulateRow(c, e, groupField)
         if outcome:sub(1, 12) == 'PET_TP_MOVE' then bump(r, 'petTpMove'); end
         if outcome == 'SKILLCHAIN' then bump(r, 'skillchain'); end
         if outcome == 'UNKNOWN' or outcome == 'UNKNOWN_ADD_EFFECT' then bump(r, 'unknown'); end
-        if state.trackingOn.dps then combatClockAdd(c.clock, e.timestamp); end
+        if state.trackingOn.dps then combatClockAdd(c.clock, e.timestamp, e); end
         return;
     end
 
@@ -683,7 +755,7 @@ local function accumulateRow(c, e, groupField)
     if outcome == 'UNKNOWN' or outcome == 'UNKNOWN_ADD_EFFECT' then bump(r, 'unknown'); end
 
     -- combat time for DPS (see DPS_IDLE_GAP above)
-    if state.trackingOn.dps then combatClockAdd(c.clock, e.timestamp); end
+    if state.trackingOn.dps then combatClockAdd(c.clock, e.timestamp, e); end
 end
 
 -- Derived stats + the row list, after a batch of new events.
@@ -1477,7 +1549,7 @@ local function computeIsolation(isoKey, wf, mf, jf, tf)
             if pass then
                 iso.matched = iso.matched + 1;
                 if iso.filtering and type(e.timestamp) == 'number' then
-                    table.insert(filteredTimes, { timestamp = e.timestamp });
+                    table.insert(filteredTimes, e); -- 2026-12-16: whole event, for the clock's skip rule
                 end
             end
 
@@ -2110,6 +2182,13 @@ local function drawSettingsBody()
         pcall(settings.save);
     end
     -- 2026-12-02: counters (WAR Retaliation) on/off
+    -- 2026-12-06: alliance members (parties 2 + 3)
+    local trackAll = { settings.data.trackAlliance ~= false };
+    if imgui.Checkbox('Track alliance members (parties 2 and 3)', trackAll) then
+        settings.data.trackAlliance = trackAll[1];
+        pcall(settings.save);
+    end
+    imgui.TextDisabled('  Tagged [P2] / [P3]; filter with Party: above the table. Off = your party only.');
     local showCtr = { settings.data.guiShowCounters ~= false };
     if imgui.Checkbox('Count Retaliation / counters as your damage', showCtr) then
         settings.data.guiShowCounters = showCtr[1];
@@ -3513,7 +3592,10 @@ local function drawMainBody()
         local nfOk, nfErr = pcall(mobparser_gui._nf.draw);
         if not nfOk then imgui.TextDisabled('find box error: ' .. tostring(nfErr)); end
         nfTerms, nfKey = mobparser_gui._nf.getTerms();
+        local pfOk, pfErr = pcall(mobparser_gui._pf.draw); -- 2026-12-06
+        if not pfOk then imgui.TextDisabled('party filter error: ' .. tostring(pfErr)); end
     end
+    local pfSel = (state.groupBy == 'actorName') and mobparser_gui._pf.get() or 0;
 
     local columns = visibleColumns();
     local rows;
@@ -3528,13 +3610,13 @@ local function drawMainBody()
         if dc == nil or dc.buildId ~= buildId or dc.groupBy ~= state.groupBy
             or dc.sortKey ~= state.sortKey or dc.sortAsc ~= state.sortAsc
             or dc.limit ~= limit or dc.showEnemies ~= showEnemies
-            or dc.nfKey ~= nfKey then
+            or dc.nfKey ~= nfKey or dc.pfSel ~= pfSel then
             local sorted = {};
             for i = 1, #list do sorted[i] = list[i]; end -- never reorder the cached list
             applySort(sorted);
             dc = { buildId = buildId, groupBy = state.groupBy, sortKey = state.sortKey,
                    sortAsc = state.sortAsc, limit = limit, showEnemies = showEnemies,
-                   nfKey = nfKey };
+                   nfKey = nfKey, pfSel = pfSel };
             -- 2026-10-29: in Player mode, mob rows (damage the mobs did to you)
             -- no longer compete with players for the row limit: players first
             -- (top N), then mobs (top N), each in the current sort order.
@@ -3545,7 +3627,8 @@ local function drawMainBody()
                     if not r.isMob then allPlayers = allPlayers + 1; end
                     -- (2026-11-30) name filter runs before the top-N cut, so a
                     -- match outside the top N still shows
-                    if mobparser_gui._nf.match(r.name, nfTerms) then
+                    if mobparser_gui._nf.match(r.name, nfTerms)
+                            and mobparser_gui._pf.match(r, pfSel) then -- 2026-12-06
                         if r.isMob then table.insert(mobs, r); else table.insert(players, r); end
                     end
                 end
@@ -3554,7 +3637,7 @@ local function drawMainBody()
                 local kept = {};
                 for i = 1, math.min(#players, limit) do table.insert(kept, players[i]); end
                 for i = 1, math.min(#mobs, limit) do table.insert(kept, mobs[i]); end
-                dc.filtered = #nfTerms > 0;
+                dc.filtered = #nfTerms > 0 or pfSel ~= 0;
                 if dc.filtered then
                     dc.note = string.format('(%d of %d players match)', #players, allPlayers);
                     if #players > limit then
@@ -3586,7 +3669,7 @@ local function drawMainBody()
 
     if shown == 0 then
         if mainDisplayCache ~= nil and mainDisplayCache.filtered then
-            imgui.TextDisabled('No names match the Find box.');
+            imgui.TextDisabled('No players match the Find box / Party filter.');
             return;
         end
         imgui.TextDisabled('No data yet -- get in a fight, or check /mobparser status.');
@@ -3622,10 +3705,12 @@ local function drawMainBody()
                         end
                         -- Job column hidden: put the job on the name so
                         -- a player's per-job rows stay distinguishable.
+                        -- 2026-12-06: alliance rows tagged [P2] / [P3]
+                        local nameLabel = mobparser_gui._pf.label(r);
                         if r.job ~= nil and settings.data.guiShowJob == false then
-                            imgui.Text(tostring(r.name) .. ' (' .. r.job .. ')');
+                            imgui.Text(nameLabel .. ' (' .. r.job .. ')');
                         else
-                            imgui.Text(tostring(r.name));
+                            imgui.Text(nameLabel);
                         end
                     elseif key == 'job' then
                         if r.job ~= nil then imgui.Text(r.job); else imgui.TextDisabled('--'); end
@@ -3672,7 +3757,9 @@ end
 -- main table (pets already under their owner), live session only.
 function mobparser_gui._mini.rows()
     local list = computeRows('actorName', nil, true);
-    return mobparser_gui._mini.lib.prepare(list, getMaxPlayers(), state.trackingOn.damage and state.trackingOn.dps);
+    -- 2026-12-06 (alliance): always the top 6 by damage, party or alliance,
+    -- whatever the full window's max-players setting is. Not party-filtered.
+    return mobparser_gui._mini.lib.prepare(list, math.min(getMaxPlayers(), 6), state.trackingOn.damage and state.trackingOn.dps);
 end
 
 function mobparser_gui._mini.draw()

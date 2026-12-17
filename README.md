@@ -1,10 +1,10 @@
 # mobparser
 
-**Version 1.4**
+**Version 1.5**
 
 A combat parser for **Final Fantasy XI** on **Ashita v4**, built for the AscensionXI private server.
 
-mobparser reads the combat packets your game client already receives and shows them as a live damage, accuracy and DPS table for you and your party. It keeps every fight in a local database, so you can look back over everything you've parsed.
+mobparser reads the combat packets your game client already receives and shows them as a live damage, accuracy and DPS table for you, your party and your alliance. It keeps every fight in a local database, so you can look back over everything you've parsed.
 
 > **Read-only.** mobparser never sends anything to the server. It only reads what your client already gets.
 
@@ -38,17 +38,20 @@ A small, see-through window that lists the current session only: job, name, DPS 
 
 - Pets count toward their owner, same as the main table.
 - It always shows the running session, even while the full window is looking at All time or a party save.
-- It follows the **max player rows** setting and the damage / DPS tracking toggles.
+- It shows the top 6 players by damage, from your party or your alliance (share is of everyone's damage). It follows the damage / DPS tracking toggles.
 - Drag the title bar to move it. Close it with its **X**, `/mobparser mini`, or the checkbox in **Settings**.
 
 ### Main table
-One row per party member: damage, DPS, accuracy, crits, weaponskills, magic, job abilities and more.
+One row per party or alliance member: damage, DPS, accuracy, crits, weaponskills, magic, job abilities and more.
+
+**DPS** is damage divided by the group's combat time. Combat time only runs while something involves a mob (a party member acting on a mob, a mob acting on the party, a skillchain); a pause of more than 10 seconds ends a fight. Buffs, cures, Sneak/Invisible and items used on players, pets or trusts between pulls don't count as combat time (fixed in 1.5), so DPS no longer drops while you walk. Everyone shares one clock, so DPS columns compare directly.
 
 Job abilities and spells you, your party or pets use on yourselves (Berserk, Hasso, Third Eye, Meditate, self-cures and so on) are counted too.
 
 - **Pets count toward their owner.** An avatar's, wyvern's or automaton's damage goes on the owner's row, like a spell. Pet swings don't change the owner's own accuracy or hit counts.
 - **Enemy rows** (what mobs did to your party: swings, TP moves and spells on any party member or party pet) are off by default. Turn them on in **Settings**.
 - **Find box** (Player view): type part of a name to show only matching rows; separate several names with commas (`lift, bob`). It hides rows only -- totals, Report and the mini window still count everyone. Remembered between sessions; **x** clears it.
+- **Alliance:** players in parties 2 and 3 are tagged **[P2]** / **[P3]** after their name. **Party: All / P1 / P2 / P3** next to the Find box shows one party only (hides rows only, like Find; remembered). Data from before alliance tracking counts as P1. To see a full 18-player alliance in the table, raise the player rows setting to 18.
 
 ### Session, All time and Party saves
 Use the selector at the top of the window:
@@ -102,6 +105,7 @@ Click **XP** next to Group by to see experience and Limit Points per kill instea
 - How many player rows to show (1–18)
 - Show the job column
 - Show enemies (what mobs did to your party)
+- Track alliance members, parties 2 and 3 (on by default; off = your own party only)
 - Open the full window when mobparser loads (off by default)
 - Show the mini DPS window (on by default)
 - **Switch to mini window**: closes the full window and opens the mini (`/mobparser gui` brings the full window back)

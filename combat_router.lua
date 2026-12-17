@@ -611,22 +611,42 @@ local PARTY_REFRESH_SECONDS = 0.5;
 local partySnapshot = nil;
 local partySnapshotAt = nil;
 
+-- (2026-12-06, Brad: "track alliance members as well") Alliance slots.
+-- CONFIRMED in addons\sdk\ffxi\party.h (partymember_t Members[18]) and
+-- HXUI\partylist.lua (GetMemberIsActive(memIdx) for 0-17, party number =
+-- ceil((memIdx + 1) / 6)): slots 0-5 = your party, 6-11 = party 2, 12-17 =
+-- party 3. The "indexed 0-5" note above predates this; the read is still
+-- client memory only (T2). Settings: trackAlliance (default on) -- off reads
+-- slots 0-5 only, as before. Read each refresh, so the toggle applies
+-- within PARTY_REFRESH_SECONDS. Every entry carries `party` (1/2/3); a pet
+-- gets its owner's party.
+local function allianceOn()
+    local ok, s = pcall(require, 'mobparser_settings');
+    if ok and type(s) == 'table' and type(s.data) == 'table' then
+        return s.data.trackAlliance ~= false;
+    end
+    return true;
+end
+
 local function readPartySnapshot()
     local snap = {};
     local party = AshitaCore:GetMemoryManager():GetParty();
     if party == nil then
         return snap;
     end
-    for i = 0, 5 do
+    local lastSlot = allianceOn() and 17 or 5;
+    for i = 0, lastSlot do
         if party:GetMemberIsActive(i) ~= 0 then
             local memberServerId = party:GetMemberServerId(i);
             local memberName = party:GetMemberName(i);
+            local partyNo = math.floor(i / 6) + 1;
             if memberServerId ~= nil and memberServerId ~= 0 and snap[memberServerId] == nil then
                 snap[memberServerId] = {
                     name = memberName,
                     job = party:GetMemberMainJob(i),
                     isPet = false,
                     ownerName = nil,
+                    party = partyNo,
                 };
             end
             local memberTargetIndex = party:GetMemberTargetIndex(i);
@@ -645,6 +665,7 @@ local function readPartySnapshot()
                             -- 2026-11-07: owner's job, so the GUI can roll
                             -- the pet into the owner's per-job row
                             ownerJob = party:GetMemberMainJob(i),
+                            party = partyNo, -- 2026-12-06: owner's party
                         };
                     end
                 end
@@ -1074,6 +1095,7 @@ function combat_router.handlePacket(packetId, packetData, dlacState)
                 isPet = true,
                 ownerName = party:GetMemberName(0),
                 ownerJob = party:GetMemberMainJob(0),
+                party = 1, -- 2026-12-06: your pet is always in party 1
             };
         end);
         if okOP and info ~= nil and info.name ~= nil then actorPartyInfo = info; end
@@ -1115,9 +1137,20 @@ function combat_router.handlePacket(packetId, packetData, dlacState)
         -- the defense side. Snapshot lookup only (no entity scan), and only
         -- when the actor isn't you/party (the offense case doesn't need it).
         local targetIsYou = targetIsTrackedPlayerOrPet;
-        if not targetIsTrackedPlayerOrPet and not actorOffense
-            and combat_router.ashita.getPartyMemberInfo(target.id) ~= nil then
-            targetIsTrackedPlayerOrPet = true;
+        -- (2026-12-06) targetParty: which party (1/2/3) the player hit by a
+        -- mob is in -- defense rows only, so an alliance member's damage
+        -- taken can be filtered. You / your pet = party 1.
+        local targetParty = nil;
+        if not actorOffense then
+            if targetIsTrackedPlayerOrPet then
+                targetParty = 1;
+            else
+                local tInfo = combat_router.ashita.getPartyMemberInfo(target.id);
+                if tInfo ~= nil then
+                    targetIsTrackedPlayerOrPet = true;
+                    targetParty = tInfo.party;
+                end
+            end
         end
         local actorEqualsTarget = (action.actor_id == target.id);
 
@@ -1349,9 +1382,11 @@ function combat_router.handlePacket(packetId, packetData, dlacState)
                 actorIsPet = actorIsPet,
                 actorOwnerName = actorPartyInfo and actorPartyInfo.ownerName or nil,
                 actorOwnerJob = actorPartyInfo and actorPartyInfo.ownerJob or nil, -- 2026-11-07
+                actorParty = actorPartyInfo and actorPartyInfo.party or nil, -- 2026-12-06: 1/2/3
                 actorEntityName = actorEntityName,
                 targetId = target.id,
                 targetName = targetName,
+                targetParty = (side == 'defense') and targetParty or nil, -- 2026-12-06
                 actionId = actionId,
                 actionName = actionName,
                 outcome = result.outcome,
@@ -1439,6 +1474,7 @@ function combat_router.handlePacket(packetId, packetData, dlacState)
                         finisherIsPet = actorIsPet,
                         finisherOwnerName = actorPartyInfo and actorPartyInfo.ownerName or nil,
                         finisherOwnerJob = actorPartyInfo and actorPartyInfo.ownerJob or nil,
+                        finisherParty = actorPartyInfo and actorPartyInfo.party or nil, -- 2026-12-06
                         targetName = targetName,
                         property = result.addEffectRaw and result.addEffectRaw.property or nil,
                     };
@@ -1452,9 +1488,11 @@ function combat_router.handlePacket(packetId, packetData, dlacState)
                         actorIsPet = actorIsPet,
                         actorOwnerName = actorPartyInfo and actorPartyInfo.ownerName or nil, -- 2026-11-07
                         actorOwnerJob = actorPartyInfo and actorPartyInfo.ownerJob or nil,
+                        actorParty = actorPartyInfo and actorPartyInfo.party or nil, -- 2026-12-06
                         actorEntityName = actorEntityName,
                         targetId = target.id,
                         targetName = targetName,
+                        targetParty = (side == 'defense') and targetParty or nil, -- 2026-12-06
                         baseType = rowType, -- what the proc rode on: melee / ranged / weaponskill ...
                     };
                 end

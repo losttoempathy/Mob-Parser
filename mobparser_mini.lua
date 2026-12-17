@@ -12,7 +12,8 @@ to the server, never acts for the player.
   prepare(list, limit, tracked) -> rows, total
       list     rows from mobparser_gui's computeRows('actorName') (pets are
                already rolled into their owner's row there)
-      limit    max rows to show (Settings > max players)
+      limit    max rows to show (Settings > max players, capped at 6 by the
+               caller since 2026-12-06 -- top 6 across party + alliance)
       tracked  false when damage or DPS tracking is turned off
       Mob rows and rows with no damage are dropped. Share is worked out
       from every remaining row BEFORE the limit cuts the list, so hiding

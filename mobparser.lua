@@ -16,7 +16,7 @@ Commands: /mobparser help.
 
 addon.name    = 'mobparser';
 addon.author  = 'mobparser project';
-addon.version = '1.4';
+addon.version = '1.5';
 addon.desc    = 'Read-only combat capture, all-time database and party saves, with an in-game GUI.';
 
 -- Redundant with Ashita's own search path; kept as cheap insurance.

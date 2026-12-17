@@ -60,6 +60,13 @@ local function defaults()
         -- columns, Damage/DPS totals, and a line in the breakdown view.
         -- Off = counters left out entirely, as before. Toggle in Settings.
         guiShowCounters = true,
+        -- Alliance (2026-12-06): also record parties 2 and 3 (alliance slots
+        -- 6-17), tagged actorParty / targetParty = 1/2/3. Off = your own party
+        -- only, as before. Toggle in Settings.
+        trackAlliance = true,
+        -- Party filter for the Player view (2026-12-06): 0 = all, 1/2/3 = that
+        -- party only. Hides rows only, like the Find box.
+        guiPartyFilter = 0,
         -- Food + buff tags on your rows (2026-12-05, self_buffs.lua): adds
         -- food / buffs fields to your own rows. Toggle in Settings or
         -- /mobparser buffs on|off.
